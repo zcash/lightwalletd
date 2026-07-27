@@ -221,6 +221,21 @@ func serverOptions(opts *common.Options) []grpc.ServerOption {
 	return serverOpts
 }
 
+// detectBackend returns the backend node's name, given its subversion string, or
+// "" if it isn't one we recognize. Zakura is checked first because it can also
+// carry another node's token, such as "/Zakura:x.y.z/MagicBean:6.3.0/".
+func detectBackend(subver string) string {
+	switch {
+	case strings.Contains(subver, "/Zakura:"):
+		return "zakura"
+	case strings.Contains(subver, "/Zebra:"):
+		return "zebrad"
+	case strings.Contains(subver, "/MagicBean:"):
+		return "zcashd"
+	}
+	return ""
+}
+
 func startServer(opts *common.Options) error {
 	if opts.LogFile != "" {
 		// instead write parsable logs for logstash/splunk/etc
@@ -337,22 +352,11 @@ func startServer(opts *common.Options) error {
 			" branchID ", getLightdInfo.ConsensusBranchId)
 		chainName = getLightdInfo.ChainName
 
-		// Detect the backend from its subversion string. zakura is checked
-		// first because a BIP 14 user agent can carry more than one token
-		// (zakura composes things like "/Zakura:x.y.z/MagicBean:6.3.0/" when
-		// advertising compatibility), and the leading token is the real node.
 		subver := getLightdInfo.ZcashdSubversion
-		backend := ""
-		switch {
-		case strings.Contains(subver, "/Zakura:"):
-			backend = "zakura"
-		case strings.Contains(subver, "/Zebra:"):
-			backend = "zebrad"
-		case strings.Contains(subver, "/MagicBean:"):
-			backend = "zcashd"
-		}
-		if backend != "" {
-			common.NodeName = backend
+		backend := detectBackend(subver)
+		common.NodeName = backend
+		if backend == "" {
+			common.NodeName = "unknown" // only with --no-backend-check
 		}
 
 		// Verify that the backend is one we know how to talk to and, for
