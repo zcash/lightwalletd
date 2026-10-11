@@ -239,3 +239,73 @@ func TestCacheSyncFromHeightReplacesDiscardedBlocks(t *testing.T) {
 		}
 	}
 }
+
+// A crash can leave either file ahead of the other. Check the files before
+// appending: reading back an identical block can hide a stale tail.
+func TestCacheRecoversAfterUncleanShutdown(t *testing.T) {
+	cacheRecoveryTestLogger(t)
+	const first = 100
+	for _, tc := range []struct {
+		name          string
+		lengthsSize   int64
+		blocks        int   // number of complete blocks on disk
+		trailingBytes int64 // bytes of the next block
+		keep          int
+	}{
+		{"unindexed block", 5 * 4, 6, 0, 5},
+		{"one length byte", 5*4 + 1, 6, 0, 5},
+		{"two length bytes", 5*4 + 2, 6, 0, 5},
+		{"three length bytes", 5*4 + 3, 6, 0, 5},
+		{"partial last block", 6 * 4, 5, 10, 5},
+		{"missing blocks", 6 * 4, 3, 0, 3},
+		{"partial first block", 6 * 4, 0, 10, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache, dir, blocks := cacheRecoveryTestCache(t, first)
+			wantBlocksSize := cache.starts[tc.keep]
+			cache.Close()
+			if err := os.Truncate(cache.lengthsName, tc.lengthsSize); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(cache.blocksName, cache.starts[tc.blocks]+tc.trailingBytes); err != nil {
+				t.Fatal(err)
+			}
+
+			cache = NewBlockCache(dir, unitTestChain, first, -1)
+			defer cache.Close()
+			for path, want := range map[string]int64{
+				cache.lengthsName: int64(tc.keep * 4),
+				cache.blocksName:  wantBlocksSize,
+			} {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := info.Size(); got != want {
+					t.Errorf("%s has %d bytes after recovery, want %d", path, got, want)
+				}
+			}
+			next := first + tc.keep
+			if got := cache.GetNextHeight(); got != next {
+				t.Fatalf("next height %d, want %d", got, next)
+			}
+			for i, want := range blocks[:tc.keep] {
+				if !proto.Equal(cache.Get(first+i), want) {
+					t.Fatalf("lost block %d during recovery", first+i)
+				}
+			}
+			refetched := proto.Clone(blocks[tc.keep]).(*walletrpc.CompactBlock)
+			refetched.Time++
+			if err := cache.Add(next, refetched); err != nil {
+				t.Fatal(err)
+			}
+			cache.Close()
+
+			reopened := NewBlockCache(dir, unitTestChain, first, -1)
+			defer reopened.Close()
+			if !proto.Equal(reopened.Get(next), refetched) {
+				t.Fatalf("block %d is not the re-fetched block after restart", next)
+			}
+		})
+	}
+}
