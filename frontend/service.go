@@ -317,7 +317,7 @@ func (s *lwdStreamer) readAddressHistory(ctx context.Context, request common.Zca
 			return status.Errorf(codes.Unimplemented,
 				"GetTaddressTransactions: PQ scheme %d is not indexed by this server: %s", scheme, rpcErr.Error())
 		}
-		return status.Errorf(codes.InvalidArgument,
+		return status.Errorf(addressIndexCode(rpcErr),
 			"GetTaddressTransactions: getaddresstxids failed, error: %s", rpcErr.Error())
 	}
 
@@ -935,14 +935,7 @@ func getTaddressBalanceZcashdRpc(ctx context.Context, addressList []string) (*wa
 			return nil, status.Errorf(codes.Unimplemented,
 				"getTaddressBalanceZcashdRpc: PQ scheme is not indexed by this server: %s", rpcErr.Error())
 		}
-		code := codes.Unknown
-		switch {
-		case strings.Contains(rpcErr.Error(), "Invalid address"):
-			code = codes.InvalidArgument
-		case strings.Contains(rpcErr.Error(), "No information available"):
-			code = codes.NotFound
-		}
-		return nil, status.Errorf(code,
+		return nil, status.Errorf(addressIndexCode(rpcErr),
 			"getTaddressBalanceZcashdRpc: getaddressbalance error: %s", rpcErr.Error())
 	}
 	var balanceReply common.ZcashdRpcReplyGetaddressbalance
@@ -952,6 +945,23 @@ func getTaddressBalanceZcashdRpc(ctx context.Context, addressList []string) (*wa
 			"getTaddressBalanceZcashdRpc: failed to unmarshal getaddressbalance reply, error: %s", err.Error())
 	}
 	return &walletrpc.Balance{ValueZat: balanceReply.Balance}, nil
+}
+
+// addressIndexCode maps a failed address-index RPC error to a gRPC code.
+func addressIndexCode(err error) codes.Code {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return status.FromContextError(err).Code()
+	}
+	var rpcErr *btcjson.RPCError
+	if errors.As(err, &rpcErr) {
+		switch rpcErr.Code {
+		case btcjson.ErrRPCInvalidAddressOrKey,
+			btcjson.ErrRPCInvalidParameter,
+			btcjson.ErrRPCInvalidParams.Code:
+			return codes.InvalidArgument
+		}
+	}
+	return codes.Unknown
 }
 
 // GetTaddressBalance returns the total balance for a list of taddrs
@@ -1353,14 +1363,7 @@ func getAddressUtxos(ctx context.Context, arg *walletrpc.GetAddressUtxosArg, f f
 			return status.Errorf(codes.Unimplemented,
 				"getAddressUtxos: PQ scheme is not indexed by this server: %s", rpcErr.Error())
 		}
-		code := codes.Unknown
-		switch {
-		case strings.Contains(rpcErr.Error(), "Invalid address"):
-			code = codes.InvalidArgument
-		case strings.Contains(rpcErr.Error(), "No information available"):
-			code = codes.NotFound
-		}
-		return status.Errorf(code,
+		return status.Errorf(addressIndexCode(rpcErr),
 			"getAddressUtxos: getaddressutxos error: %s", rpcErr.Error())
 	}
 	var utxosReply []common.ZcashdRpcReplyGetaddressutxos
