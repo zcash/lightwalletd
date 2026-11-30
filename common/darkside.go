@@ -410,6 +410,10 @@ func DarksideStageBlocks(url string) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download darkside data: HTTP %s", resp.Status)
+	}
+
 	// some blocks are too large, especially when encoded in hex, for the
 	// default buffer size, so set up a larger one; 8mb should be enough.
 	scan := bufio.NewScanner(resp.Body)
@@ -952,6 +956,10 @@ func DarksideStageTransactionsURL(height int, url string) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download darkside data: HTTP %s", resp.Status)
+	}
+
 	// some blocks are too large, especially when encoded in hex, for the
 	// default buffer size, so set up a larger one; 8mb should be enough.
 	scan := bufio.NewScanner(resp.Body)
