@@ -87,19 +87,33 @@ func appendV7Inputs(b []byte, ins []txIn) []byte {
 	return b
 }
 
-// v7TransparentEffects encodes ZIP 248 Transparent Effecting Data, including
-// the trailing 4-byte lock_time iff len(ins) > 0.
-func v7TransparentEffects(ins []txIn, outs []txOut, lockTime uint32) []byte {
+// v7TransparentEffectsWithPQ encodes ZIP 248 Transparent Effecting Data with
+// draft post-quantum inputs and outputs, including the trailing 4-byte
+// lock_time iff len(ins)+len(pqIns) > 0.
+func v7TransparentEffectsWithPQ(ins []txIn, outs []txOut, pqIns []txIn, pqOuts []pqTxOut, lockTime uint32) []byte {
 	b := appendV7Inputs(nil, ins)
 	b = appendCompactSize(b, len(outs))
 	for _, o := range outs {
 		b = binary.LittleEndian.AppendUint64(b, o.Value)
 		b = append(appendCompactSize(b, len(o.Script)), o.Script...)
 	}
-	if len(ins) > 0 {
+	b = appendV7Inputs(b, pqIns)
+	b = appendCompactSize(b, len(pqOuts))
+	for _, o := range pqOuts {
+		b = binary.LittleEndian.AppendUint64(b, o.Value)
+		b = append(b, o.Format, o.Scheme)
+		b = append(b, o.Commitment...)
+	}
+	if len(ins)+len(pqIns) > 0 {
 		b = binary.LittleEndian.AppendUint32(b, lockTime)
 	}
 	return b
+}
+
+// v7TransparentEffects encodes a legacy-only PQ-amended v7 transparent bundle
+// (empty PQ input and output lists).
+func v7TransparentEffects(ins []txIn, outs []txOut, lockTime uint32) []byte {
+	return v7TransparentEffectsWithPQ(ins, outs, nil, nil, lockTime)
 }
 
 // v7CoinbaseEffects encodes ZIP 248 Coinbase Effecting Data, including
@@ -217,12 +231,18 @@ type v7ReferenceVectorFile struct {
 		ConsensusBranchID string `json:"consensusBranchId"`
 		TxInCount         int    `json:"txInCount"`
 		TxOutCount        int    `json:"txOutCount"`
+		PqInCount         int    `json:"pqInCount"`
+		PqOutCount        int    `json:"pqOutCount"`
 		SaplingSpends     int    `json:"saplingSpends"`
 		SaplingOutputs    int    `json:"saplingOutputs"`
 		OrchardActions    int    `json:"orchardActions"`
 		IronwoodActions   int    `json:"ironwoodActions"`
 		Tx                string `json:"tx"`
 	} `json:"vectors"`
+	StockZip248OutputsOnly struct {
+		Source string `json:"source"`
+		Tx     string `json:"tx"`
+	} `json:"stockZip248OutputsOnly"`
 }
 
 func loadV7ReferenceVectors(t testing.TB) v7ReferenceVectorFile {
@@ -242,7 +262,8 @@ func loadV7ReferenceVectors(t testing.TB) v7ReferenceVectorFile {
 }
 
 func TestZip248V7ReferenceVectors(t *testing.T) {
-	for _, v := range loadV7ReferenceVectors(t).Vectors {
+	file := loadV7ReferenceVectors(t)
+	for _, v := range file.Vectors {
 		t.Run(v.Name, func(t *testing.T) {
 			raw, err := hex.DecodeString(v.Tx)
 			if err != nil {
@@ -261,6 +282,12 @@ func TestZip248V7ReferenceVectors(t *testing.T) {
 			}
 			if tx.isCoinbase() {
 				t.Error("non-coinbase reference vector reported isCoinbase() == true")
+			}
+			if len(tx.pqInputs) != v.PqInCount {
+				t.Errorf("pqInputs: have %d, want %d", len(tx.pqInputs), v.PqInCount)
+			}
+			if len(tx.pqOutputs) != v.PqOutCount {
+				t.Errorf("pqOutputs: have %d, want %d", len(tx.pqOutputs), v.PqOutCount)
 			}
 			compact := tx.ToCompact(0)
 			if len(compact.Vin) != v.TxInCount {
@@ -283,6 +310,16 @@ func TestZip248V7ReferenceVectors(t *testing.T) {
 			}
 		})
 	}
+
+	// Explicit wire-compatibility boundary: an unamended ZIP 248 outputs-only
+	// transparent bundle lacks pq_in_count and pq_out_count and must fail.
+	t.Run("rejects_unamended_zip248_outputs_only", func(t *testing.T) {
+		raw, err := hex.DecodeString(file.StockZip248OutputsOnly.Tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectV7Error(t, raw, "could not read pq_in_count")
+	})
 }
 
 func TestZip248V7FullTransactionAndCompact(t *testing.T) {
@@ -733,8 +770,18 @@ func TestZip248V7RejectsMalformedTransactions(t *testing.T) {
 		},
 		{
 			name:    "empty transparent bundle",
-			raw:     buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, []byte{0x00, 0x00}}}, nil),
+			raw:     buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, []byte{0x00, 0x00, 0x00, 0x00}}}, nil),
 			wantErr: "empty v7 transparent bundle",
+		},
+		{
+			name:    "transparent bundle missing pq_in_count",
+			raw:     buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, trOut[:len(trOut)-2]}}, nil),
+			wantErr: "could not read pq_in_count",
+		},
+		{
+			name:    "transparent bundle missing pq_out_count",
+			raw:     buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, []byte{0x00, 0x00, 0x00}}}, nil),
+			wantErr: "could not read pq_out_count",
 		},
 		{
 			name:    "empty Sapling bundle",
@@ -826,13 +873,23 @@ func TestZip248V7RejectsOversizedCounts(t *testing.T) {
 		{"mAuthBundles", append(append(append([]byte{}, header...), 0x00, 0x00), huge...), "mAuthBundles 33554432"},
 		{
 			"transparent inputs",
-			buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, append(append([]byte{}, huge...), 0x00)}}, nil),
+			buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, append(append([]byte{}, huge...), 0x00, 0x00, 0x00)}}, nil),
 			"tx_in_count 33554432",
 		},
 		{
 			"transparent outputs",
-			buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, append([]byte{0x00}, huge...)}}, nil),
+			buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, append(append([]byte{0x00}, huge...), 0x00, 0x00)}}, nil),
 			"tx_out_count 33554432",
+		},
+		{
+			"PQ inputs",
+			buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, append(append([]byte{0x00, 0x00}, huge...), 0x00)}}, nil),
+			"pq_in_count 33554432",
+		},
+		{
+			"PQ outputs",
+			buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, append([]byte{0x00, 0x00, 0x00}, huge...)}}, nil),
+			"pq_out_count 33554432",
 		},
 		{
 			"lockbox deposits",
@@ -878,9 +935,11 @@ func TestZip248V7BoundsChecksAcceptMinimallySizedElements(t *testing.T) {
 		v7TestBranchID,
 		[]v7TestDelta{{9, 0, 1}},
 		[]v7TestBundle{
-			{bundleTypeTransparent, 0, v7TransparentEffects(
+			{bundleTypeTransparent, 0, v7TransparentEffectsWithPQ(
 				[]txIn{{PrevTxHash: fillHash32(0x00), PrevTxOutIndex: 0}},
 				[]txOut{{Value: 0, Script: nil}},
+				[]txIn{{PrevTxHash: fillHash32(0x01), PrevTxOutIndex: 0}},
+				[]pqTxOut{{Value: 0, Format: 0, Scheme: 1, Commitment: make([]byte, 32)}},
 				0,
 			)},
 			{9, 0, nil}, // 3-byte BundleData entry (type=9, variant=0, len=0)
@@ -1099,4 +1158,130 @@ func FuzzZip248V7Transaction(f *testing.F) {
 			tx.ToCompact(1)
 		}
 	})
+}
+
+var (
+	v7SamplePQIn = []txIn{
+		{PrevTxHash: fillHash32(0x02), PrevTxOutIndex: 5},
+		{PrevTxHash: fillHash32(0x03), PrevTxOutIndex: 1},
+	}
+	v7SamplePQOut = []pqTxOut{
+		{Value: 400, Format: 0, Scheme: 1, Commitment: bytes.Repeat([]byte{0x11}, 32)},
+		{Value: 600, Format: 0, Scheme: 1, Commitment: bytes.Repeat([]byte{0x22}, 32)},
+	}
+)
+
+func TestZip248V7PQTransparentLists(t *testing.T) {
+	// Mixed legacy + PQ inputs and outputs.
+	mixedPayload := v7TransparentEffectsWithPQ(v7SampleIn, v7SampleOut, v7SamplePQIn, v7SamplePQOut, v7SampleLockTime)
+	mixed := parseV7Tx(t, buildV7Tx(
+		v7TestBranchID,
+		[]v7TestDelta{{bundleTypeTransparent, 0, 100}, {bundleTypeFee, 0, -100}},
+		[]v7TestBundle{{bundleTypeTransparent, 0, mixedPayload}},
+		[]v7TestBundle{{bundleTypeTransparent, 0, v7SampleAuth}},
+	))
+	if len(mixed.transparentInputs) != 1 || len(mixed.transparentOutputs) != 2 ||
+		len(mixed.pqInputs) != 2 || len(mixed.pqOutputs) != 2 {
+		t.Fatalf("unexpected mixed counts: in=%d out=%d pqIn=%d pqOut=%d",
+			len(mixed.transparentInputs), len(mixed.transparentOutputs),
+			len(mixed.pqInputs), len(mixed.pqOutputs))
+	}
+	if mixed.pqInputs[0].PrevTxHash != v7SamplePQIn[0].PrevTxHash || mixed.pqInputs[0].PrevTxOutIndex != 5 {
+		t.Fatalf("unexpected pqInputs[0]: %+v", mixed.pqInputs[0])
+	}
+	if mixed.pqOutputs[1].Value != 600 || mixed.pqOutputs[1].Format != 0 || mixed.pqOutputs[1].Scheme != 1 ||
+		!bytes.Equal(mixed.pqOutputs[1].Commitment, v7SamplePQOut[1].Commitment) {
+		t.Fatalf("unexpected pqOutputs[1]: %+v", mixed.pqOutputs[1])
+	}
+	// Compact form omits PQ inputs and outputs; PQ inputs must never go into Vin.
+	compact := mixed.ToCompact(1)
+	if len(compact.Vin) != 1 || len(compact.Vout) != 2 {
+		t.Fatalf("unexpected mixed compact transparent counts: vin=%d vout=%d", len(compact.Vin), len(compact.Vout))
+	}
+
+	// PQ-only spend (tx_in_count == 0, pq_in_count > 0): lock_time MUST be present.
+	pqSpendPayload := v7TransparentEffectsWithPQ(nil, nil, v7SamplePQIn, v7SamplePQOut, v7SampleLockTime)
+	pqSpend := parseV7Tx(t, buildV7Tx(
+		v7TestBranchID,
+		nil,
+		[]v7TestBundle{{bundleTypeTransparent, 0, pqSpendPayload}},
+		[]v7TestBundle{{bundleTypeTransparent, 0, v7SampleAuth}},
+	))
+	if len(pqSpend.pqInputs) != 2 || len(pqSpend.pqOutputs) != 2 {
+		t.Fatalf("unexpected PQ-only counts: pqIn=%d pqOut=%d", len(pqSpend.pqInputs), len(pqSpend.pqOutputs))
+	}
+	if c := pqSpend.ToCompact(1); len(c.Vin) != 0 || len(c.Vout) != 0 {
+		t.Fatalf("PQ-only tx should have empty legacy compact fields, got vin=%d vout=%d", len(c.Vin), len(c.Vout))
+	}
+	// Dropping lock_time from a PQ-only spend must fail.
+	expectV7Error(t,
+		buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, pqSpendPayload[:len(pqSpendPayload)-4]}}, nil),
+		"could not skip lock_time",
+	)
+
+	// PQ-outputs-only (no legacy or PQ inputs): lock_time MUST be omitted.
+	pqOutOnlyPayload := v7TransparentEffectsWithPQ(nil, nil, nil, v7SamplePQOut, 0)
+	pqOutOnly := parseV7Tx(t, buildV7Tx(
+		v7TestBranchID,
+		nil,
+		[]v7TestBundle{{bundleTypeTransparent, 0, pqOutOnlyPayload}},
+		nil,
+	))
+	if len(pqOutOnly.pqOutputs) != 2 {
+		t.Fatalf("expected 2 PQ outputs, got %d", len(pqOutOnly.pqOutputs))
+	}
+	withExtraLockTime := binary.LittleEndian.AppendUint32(append([]byte{}, pqOutOnlyPayload...), 0)
+	expectV7Error(t,
+		buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, withExtraLockTime}}, nil),
+		"trailing bytes in v7 transparent bundle",
+	)
+	// Truncated PQ output must fail before allocation via the remaining-byte check.
+	expectV7Error(t,
+		buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, pqOutOnlyPayload[:len(pqOutOnlyPayload)-1]}}, nil),
+		"pq_out_count 2 requires at least 84 bytes, but only 83 remain",
+	)
+}
+
+func TestZip248V7CompactBlockWithPQCoinbase(t *testing.T) {
+	pqCoinbase := buildV7Tx(
+		v7TestBranchID,
+		[]v7TestDelta{{bundleTypeTransparent, 0, -400}, {bundleTypeCoinbase, 0, 400}},
+		[]v7TestBundle{
+			{bundleTypeTransparent, 0, v7TransparentEffectsWithPQ(nil, nil, nil, v7SamplePQOut[:1], 0)},
+			{bundleTypeCoinbase, 0, v7CoinbaseEffects(v7SampleHeight, v7SampleSubsidy, nil, nil, nil, nil)},
+		},
+		nil,
+	)
+	mixed := buildV7Tx(
+		v7TestBranchID,
+		[]v7TestDelta{{bundleTypeTransparent, 0, 100}, {bundleTypeFee, 0, -100}},
+		[]v7TestBundle{
+			{bundleTypeTransparent, 0, v7TransparentEffectsWithPQ(v7SampleIn, v7SampleOut, v7SamplePQIn, v7SamplePQOut, v7SampleLockTime)},
+		},
+		[]v7TestBundle{{bundleTypeTransparent, 0, v7SampleAuth}},
+	)
+	raw := append(minimalBlockHeader(), 0x02)
+	raw = append(raw, pqCoinbase...)
+	raw = append(raw, mixed...)
+
+	block := NewBlock()
+	rest, err := block.ParseFromSlice(raw)
+	if err != nil {
+		t.Fatalf("block parse failed: %v", err)
+	}
+	if len(rest) != 0 {
+		t.Fatalf("expected 0 trailing bytes, got %d", len(rest))
+	}
+	cb := block.ToCompact()
+	if cb.Height != uint64(v7SampleHeight) || len(cb.Vtx) != 2 {
+		t.Fatalf("unexpected compact block: height=%d vtx=%d", cb.Height, len(cb.Vtx))
+	}
+	if len(cb.Vtx[0].Vin) != 0 || len(cb.Vtx[0].Vout) != 0 {
+		t.Fatalf("expected empty legacy compact fields on PQ coinbase, got vin=%d vout=%d",
+			len(cb.Vtx[0].Vin), len(cb.Vtx[0].Vout))
+	}
+	if len(cb.Vtx[1].Vin) != 1 || len(cb.Vtx[1].Vout) != 2 {
+		t.Fatalf("expected only legacy fields on mixed tx, got vin=%d vout=%d",
+			len(cb.Vtx[1].Vin), len(cb.Vtx[1].Vout))
+	}
 }

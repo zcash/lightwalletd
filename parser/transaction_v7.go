@@ -63,6 +63,34 @@ type v7BundleData struct {
 	data []byte
 }
 
+// pqTxOut is a post-quantum transparent output from the draft PQ-amended v7
+// transparent bundle (valargroup/zips#26, zakura-core/common#775@7a69f4f7).
+// Rather than a scriptPubKey, it carries a value, format byte, signature
+// scheme byte, and 32-byte commitment to the spending script body.
+type pqTxOut struct {
+	Value      uint64
+	Format     uint8
+	Scheme     uint8
+	Commitment []byte // 32 bytes
+}
+
+func (o *pqTxOut) ParseFromSlice(data []byte) ([]byte, error) {
+	s := bytestring.String(data)
+	if !s.ReadUint64(&o.Value) {
+		return nil, errors.New("could not read PQ output value")
+	}
+	if !s.ReadByte(&o.Format) {
+		return nil, errors.New("could not read PQ output format")
+	}
+	if !s.ReadByte(&o.Scheme) {
+		return nil, errors.New("could not read PQ output scheme")
+	}
+	if !s.ReadBytes(&o.Commitment, 32) {
+		return nil, errors.New("could not read PQ output commitment")
+	}
+	return []byte(s), nil
+}
+
 func readV7BundleID(s *bytestring.String, id *v7BundleID) bool {
 	return s.ReadCompactSize(&id.bundleType) && s.ReadCompactSize(&id.variant)
 }
@@ -329,8 +357,10 @@ func parseV7Inputs(s *bytestring.String, label string) ([]txIn, error) {
 	return inputs, nil
 }
 
-// parseV7Transparent decodes Transparent Effecting Data per ZIP 248:
-// tx_in_effecting, tx_out, and lock_time (present iff tx_in_count > 0).
+// parseV7Transparent decodes Transparent Effecting Data per ZIP 248 amended
+// with draft post-quantum transparent lists (valargroup/zips#26,
+// zakura-core/common#775@7a69f4f7): legacy inputs and outputs, PQ inputs and
+// outputs, and lock_time (present iff tx_in_count + pq_in_count > 0).
 func (tx *Transaction) parseV7Transparent(s *bytestring.String) error {
 	var err error
 	tx.transparentInputs, err = parseV7Inputs(s, "tx_in_count")
@@ -352,11 +382,43 @@ func (tx *Transaction) parseV7Transparent(s *bytestring.String) error {
 		}
 		*s = rest
 	}
-	if len(tx.transparentInputs) == 0 && len(tx.transparentOutputs) == 0 {
+	if err := tx.parseV7PQLists(s); err != nil {
+		return err
+	}
+	if len(tx.transparentInputs) == 0 && len(tx.transparentOutputs) == 0 &&
+		len(tx.pqInputs) == 0 && len(tx.pqOutputs) == 0 {
 		return errors.New("an empty v7 transparent bundle must be omitted")
 	}
-	if len(tx.transparentInputs) > 0 && !s.Skip(4) {
+	if len(tx.transparentInputs)+len(tx.pqInputs) > 0 && !s.Skip(4) {
 		return errors.New("could not skip lock_time")
+	}
+	return nil
+}
+
+// parseV7PQLists decodes pq_in_effecting and pq_out following legacy outputs
+// in the draft PQ-amended v7 transparent bundle. Both counts are always
+// encoded (each as a single zero byte when empty). Format and scheme values
+// are validated by consensus nodes rather than lightwalletd.
+func (tx *Transaction) parseV7PQLists(s *bytestring.String) error {
+	var err error
+	tx.pqInputs, err = parseV7Inputs(s, "pq_in_count")
+	if err != nil {
+		return err
+	}
+	var pqOutCount int
+	if !s.ReadCompactSize(&pqOutCount) {
+		return errors.New("could not read pq_out_count")
+	}
+	if err := rejectCountExceedingRemaining("pq_out_count", pqOutCount, len(*s), minV7PQTxOutBytes); err != nil {
+		return err
+	}
+	tx.pqOutputs = make([]pqTxOut, pqOutCount)
+	for i := range tx.pqOutputs {
+		rest, err := tx.pqOutputs[i].ParseFromSlice([]byte(*s))
+		if err != nil {
+			return fmt.Errorf("error parsing PQ output: %w", err)
+		}
+		*s = rest
 	}
 	return nil
 }
