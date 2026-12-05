@@ -1311,6 +1311,63 @@ func TestGetMempoolTxKeepsTransparentInputs(t *testing.T) {
 	}
 }
 
+// GetMempoolTx parses a ZIP 248 v7 transaction and retains its transparent
+// inputs and outputs.
+func TestGetMempoolTxV7Transaction(t *testing.T) {
+	testT = t
+	defer resetGlobals()
+	lwd, _ := testsetup()
+
+	prevHash := bytes.Repeat([]byte{0x42}, 32)
+	var transparent []byte
+	transparent = append(transparent, 0x01)                         // tx_in_count = 1
+	transparent = append(transparent, prevHash...)                  // prevout_hash
+	transparent = append(transparent, 0x03, 0x00, 0x00, 0x00)       // prevout_index = 3
+	transparent = append(transparent, 0xff, 0xff, 0xff, 0xff)       // nSequence
+	transparent = append(transparent, 0x01)                         // tx_out_count = 1
+	transparent = append(transparent, 0xe8, 0x03, 0, 0, 0, 0, 0, 0) // value = 1000
+	transparent = append(transparent, 0x01, 0x51)                   // scriptPubKey = OP_TRUE
+	transparent = append(transparent, 0x00, 0x00, 0x00, 0x00)       // lock_time = 0
+
+	var raw []byte
+	raw = append(raw, 0x07, 0x00, 0x00, 0x80) // fOverwintered | version 7
+	raw = append(raw, 0x20, 0xa3, 0x87, 0x87) // ZIP248_VERSION_GROUP_ID (0x8787A320)
+	raw = append(raw, 0xfe, 0xff, 0xff, 0xff) // test consensus branch ID
+	raw = append(raw, 0x64, 0x00, 0x00, 0x00) // nExpiryHeight = 100
+	raw = append(raw, 0x00)                   // nValuePoolDeltas = 0
+	raw = append(raw, 0x01)                   // nEffectBundles = 1
+	raw = append(raw, 0x00, 0x00, byte(len(transparent)))
+	raw = append(raw, transparent...)
+	raw = append(raw, 0x01, 0x00, 0x00, 0x02, 0x01, 0x00) // mAuthBundles
+
+	txid := strings.Repeat("aa", 32)
+	common.RawRequest = func(_ context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
+		switch method {
+		case "getrawmempool":
+			return json.Marshal([]string{txid})
+		case "getrawtransaction":
+			return json.Marshal(hex.EncodeToString(raw))
+		}
+		testT.Fatal("unexpected method", method)
+		return nil, nil
+	}
+	resp := &testmempooltx{}
+	req := &walletrpc.GetMempoolTxRequest{PoolTypes: []walletrpc.PoolType{walletrpc.PoolType_TRANSPARENT}}
+	if err := lwd.GetMempoolTx(req, resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.txs) != 1 {
+		t.Fatalf("expected 1 mempool transaction, got %d", len(resp.txs))
+	}
+	ctx := resp.txs[0]
+	if len(ctx.Vin) != 1 || !bytes.Equal(ctx.Vin[0].PrevoutTxid, prevHash) || ctx.Vin[0].PrevoutIndex != 3 {
+		t.Fatalf("unexpected v7 mempool vin: %+v", ctx.Vin)
+	}
+	if len(ctx.Vout) != 1 || ctx.Vout[0].Value != 1000 {
+		t.Fatalf("unexpected v7 mempool vout: %+v", ctx.Vout)
+	}
+}
+
 // An oversized exclude list must be rejected before the server allocates,
 // hex-encodes and sorts it -- work that used to happen while holding the
 // method mutex, stalling other callers (GHSA-4hp3-3494-3f2m). A list at the
