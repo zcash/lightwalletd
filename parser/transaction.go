@@ -32,6 +32,10 @@ type rawTransaction struct {
 	//bindingSigSapling   []byte
 	orchardActions  []action
 	ironwoodActions []action
+	// Whether a ZIP 248 v7 transaction carries a coinbase bundle, and its
+	// block height.
+	hasCoinbaseBundle bool
+	coinbaseHeight    uint32
 }
 
 // Txin format as described in https://en.bitcoin.it/wiki/Transaction
@@ -407,10 +411,14 @@ func (tx *Transaction) IronwoodActionsCount() int {
 }
 
 // isCoinbase reports whether the transaction is a coinbase transaction.
-// Per section 3.11 of the Zcash protocol specification, a coinbase
-// transaction has a single transparent input with a null prevout (all-zero
-// hash and 0xFFFFFFFF output index).
+// Per section 3.11 of the Zcash protocol specification and ZIP 248, a pre-v7
+// coinbase transaction has a single transparent input with a null prevout
+// (all-zero hash and 0xFFFFFFFF output index), and a v7 coinbase transaction
+// carries a coinbase bundle.
 func (tx *Transaction) isCoinbase() bool {
+	if tx.isZip248V7() {
+		return tx.hasCoinbaseBundle
+	}
 	return len(tx.transparentInputs) == 1 &&
 		tx.transparentInputs[0].PrevTxHash == (hash32.T{}) &&
 		tx.transparentInputs[0].PrevTxOutIndex == 0xFFFFFFFF
@@ -754,6 +762,7 @@ const OVERWINTER_TX_VERSION uint32 = 3
 const SAPLING_TX_VERSION uint32 = 4
 const ZIP225_TX_VERSION uint32 = 5
 const ZIP229_TX_VERSION uint32 = 6
+const ZIP248_TX_VERSION uint32 = 7
 
 const OVERWINTER_VERSION_GROUP_ID uint32 = 0x03C48270
 const SAPLING_VERSION_GROUP_ID uint32 = 0x892F2085
@@ -762,6 +771,12 @@ const ZIP225_VERSION_GROUP_ID uint32 = 0x26A7270A
 // NU6.3 version group ID and consensus branch ID, per ZIP 258.
 const NU6_3_VERSION_GROUP_ID uint32 = 0xD884B698
 const NU6_3_CONSENSUS_BRANCH_ID uint32 = 0x37A5165B
+
+// Provisional local-network version group ID for ZIP 248 v7 transactions
+// (matching zakura-core/common's V7_VERSION_GROUP_ID placeholder). ZIP 248
+// has not yet assigned a version group ID; update this constant when a
+// deployment ZIP assigns one.
+const ZIP248_VERSION_GROUP_ID uint32 = 0xFFFFFFF7
 
 func (tx *Transaction) isOverwinterV3() bool {
 	return tx.fOverwintered &&
@@ -787,6 +802,12 @@ func (tx *Transaction) isZip229V6() bool {
 		tx.version == ZIP229_TX_VERSION
 }
 
+func (tx *Transaction) isZip248V7() bool {
+	return tx.fOverwintered &&
+		tx.nVersionGroupID == ZIP248_VERSION_GROUP_ID &&
+		tx.version == ZIP248_TX_VERSION
+}
+
 func (tx *Transaction) isGroth16Proof() bool {
 	// Sapling changed the joinSplit proof from PHGR (BCTV14) to Groth16;
 	// this applies also to versions beyond Sapling.
@@ -798,6 +819,12 @@ func (tx *Transaction) isGroth16Proof() bool {
 func (tx *Transaction) ParseFromSlice(data []byte) ([]byte, error) {
 	s := bytestring.String(data)
 
+	// Decode into fresh transaction state so reusing a Transaction receiver
+	// never leaks fields from a previously parsed transaction.
+	parsed := Transaction{
+		rawTransaction: new(rawTransaction),
+	}
+
 	// declare here to prevent shadowing problems in cryptobyte assignments
 	var err error
 
@@ -806,33 +833,40 @@ func (tx *Transaction) ParseFromSlice(data []byte) ([]byte, error) {
 		return nil, errors.New("could not read header")
 	}
 
-	tx.fOverwintered = (header >> 31) == 1
-	tx.version = header & 0x7FFFFFFF
+	parsed.fOverwintered = (header >> 31) == 1
+	parsed.version = header & 0x7FFFFFFF
 
-	if tx.fOverwintered {
-		if !s.ReadUint32(&tx.nVersionGroupID) {
+	if parsed.fOverwintered {
+		if !s.ReadUint32(&parsed.nVersionGroupID) {
 			return nil, errors.New("could not read nVersionGroupId")
 		}
 	}
 
-	if tx.fOverwintered &&
-		!(tx.isOverwinterV3() || tx.isSaplingV4() || tx.isZip225V5() || tx.isZip229V6()) {
+	if parsed.fOverwintered {
+		if !(parsed.isOverwinterV3() || parsed.isSaplingV4() || parsed.isZip225V5() || parsed.isZip229V6() || parsed.isZip248V7()) {
+			return nil, errors.New("unknown transaction format")
+		}
+	} else if parsed.version >= OVERWINTER_TX_VERSION {
 		return nil, errors.New("unknown transaction format")
 	}
 	// parse the main part of the transaction
-	if tx.isZip225V5() {
-		s, err = tx.parseV5([]byte(s))
-	} else if tx.isZip229V6() {
-		s, err = tx.parseV6([]byte(s))
+	if parsed.isZip225V5() {
+		s, err = parsed.parseV5([]byte(s))
+	} else if parsed.isZip229V6() {
+		s, err = parsed.parseV6([]byte(s))
+	} else if parsed.isZip248V7() {
+		s, err = parsed.parseV7([]byte(s))
 	} else {
-		s, err = tx.parsePreV5([]byte(s))
+		s, err = parsed.parsePreV5([]byte(s))
 	}
 	if err != nil {
 		return nil, err
 	}
 	// TODO: implement rawBytes with MarshalBinary() instead
 	txLen := len(data) - len(s)
-	tx.rawBytes = data[:txLen]
+	parsed.rawBytes = data[:txLen]
+	tx.rawTransaction = parsed.rawTransaction
+	tx.rawBytes = parsed.rawBytes
 
 	return []byte(s), nil
 }
