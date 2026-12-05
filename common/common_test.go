@@ -129,6 +129,7 @@ func resetGlobals() {
 	g_txList = nil
 	g_refreshing = false
 	g_generation = 0
+	SetPQSupport("", false)
 }
 
 // ------------------------------------------ GetLightdInfo()
@@ -1253,6 +1254,51 @@ func TestFilterTxPoolIronwood(t *testing.T) {
 	defaultFiltered := filterBlockPool([]*walletrpc.CompactTx{tx}, nil)
 	if len(defaultFiltered) != 1 || len(defaultFiltered[0].IronwoodActions) != 1 {
 		t.Fatal("default shielded filter should keep ironwood actions")
+	}
+}
+
+func TestFilterTxPoolPQTransparent(t *testing.T) {
+	tx := &walletrpc.CompactTx{
+		Index:   3,
+		Txid:    []byte{1, 2, 3},
+		Vin:     []*walletrpc.CompactTxIn{{PrevoutTxid: []byte{4}, PrevoutIndex: 0}},
+		Vout:    []*walletrpc.TxOut{{Value: 5}},
+		Actions: []*walletrpc.CompactOrchardAction{{Nullifier: []byte{6}}},
+		PqVin:   []*walletrpc.CompactTxIn{{PrevoutTxid: []byte{7}, PrevoutIndex: 1}},
+		PqVout:  []*walletrpc.CompactPqTxOut{{Index: 1, Value: 8, Scheme: 1, Commitment: []byte{9}}},
+	}
+	pq := FilterTxPool(tx, []walletrpc.PoolType{walletrpc.PoolType_PQ_TRANSPARENT})
+	if pq == nil || len(pq.PqVin) != 1 || len(pq.PqVout) != 1 ||
+		len(pq.Vin) != 0 || len(pq.Vout) != 0 || len(pq.Actions) != 0 {
+		t.Fatalf("PQ_TRANSPARENT must select pqVin and pqVout only: %v", pq)
+	}
+	transparent := FilterTxPool(tx, []walletrpc.PoolType{walletrpc.PoolType_TRANSPARENT})
+	if transparent == nil || len(transparent.Vin) != 1 || len(transparent.Vout) != 1 ||
+		len(transparent.PqVin) != 0 || len(transparent.PqVout) != 0 {
+		t.Fatalf("TRANSPARENT must not select PQ data: %v", transparent)
+	}
+	shielded := filterBlockPool([]*walletrpc.CompactTx{tx}, nil)
+	if len(shielded) != 1 || len(shielded[0].PqVin) != 0 || len(shielded[0].PqVout) != 0 {
+		t.Fatalf("the default filter must not select PQ data: %v", shielded)
+	}
+
+	// A transaction with only a PQ output is returned for PQ_TRANSPARENT
+	// and dropped for any other pool.
+	receive := &walletrpc.CompactTx{Index: 1, PqVout: tx.PqVout}
+	if FilterTxPool(receive, []walletrpc.PoolType{walletrpc.PoolType_PQ_TRANSPARENT}) == nil {
+		t.Fatal("a PQ receive was dropped")
+	}
+	if got := FilterTxPool(receive, []walletrpc.PoolType{
+		walletrpc.PoolType_TRANSPARENT, walletrpc.PoolType_SAPLING,
+	}); got != nil {
+		t.Fatalf("a PQ-only transaction was returned without PQ_TRANSPARENT: %v", got)
+	}
+
+	// PQ_TRANSPARENT is a known pool type, so canonicalization keeps it
+	// apart from unknown values.
+	if got := CanonicalPoolTypes([]walletrpc.PoolType{walletrpc.PoolType_PQ_TRANSPARENT, 99, 100}); !slices.Equal(got,
+		[]walletrpc.PoolType{walletrpc.PoolType_PQ_TRANSPARENT, 99}) {
+		t.Fatalf("canonical pool types %v", got)
 	}
 }
 

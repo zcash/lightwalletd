@@ -253,3 +253,35 @@ func TestDarksideGetSubtreeRootsZeroMaxEntriesReturnsAll(t *testing.T) {
 		t.Fatal("limited subtree roots response was incorrect")
 	}
 }
+
+// The darkside getaddressutxos mock matches addresses by string, so it serves
+// a post-quantum (PQ) coin, with its empty script, like any other coin.
+func TestDarksideGetaddressutxosServesPQCoin(t *testing.T) {
+	const pqAddr = "turegtest10s35x08cpd5ljq449xyrln8xzfdamax0rf4ru06jjpd006t5wahs08gg8z6ddve9lu9zkneqxc9l5un57wezsy"
+	defer DarksideClearAddressUtxos()
+	pqCoin := ZcashdRpcReplyGetaddressutxos{
+		Address:     pqAddr,
+		Txid:        "0788e4dc9973cd9a54e0f4d51ec96f4b8e6a8e0f8a1e1e9e4b2c2a1d0e0f0a0b",
+		OutputIndex: 3,
+		Script:      "",
+		Satoshis:    5000,
+		Height:      8,
+	}
+	DarksideAddAddressUtxo(ZcashdRpcReplyGetaddressutxos{
+		Address: "t1" + strings.Repeat("a", 33), Script: "76a9", Satoshis: 1000,
+	})
+	DarksideAddAddressUtxo(pqCoin)
+
+	param, _ := json.Marshal(ZcashdRpcRequestGetaddressutxos{Addresses: []string{pqAddr}})
+	result, err := darksideRawRequest("getaddressutxos", []json.RawMessage{param})
+	if err != nil {
+		t.Fatal("getaddressutxos failed:", err)
+	}
+	var reply []ZcashdRpcReplyGetaddressutxos
+	if err := json.Unmarshal(result, &reply); err != nil {
+		t.Fatal("could not unmarshal getaddressutxos reply:", err)
+	}
+	if len(reply) != 1 || reply[0] != pqCoin {
+		t.Fatalf("expected only the PQ coin, got %+v", reply)
+	}
+}
