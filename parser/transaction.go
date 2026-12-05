@@ -468,6 +468,18 @@ func (tx *Transaction) ToCompact(index int) *walletrpc.CompactTx {
 	for i, toutput := range tx.transparentOutputs {
 		ctx.Vout[i] = toutput.ToCompact()
 	}
+	// PQ inputs go only to PqVin, never to Vin. PQ output j has outpoint
+	// index n + j, where n counts the legacy outputs of the transparent
+	// bundle, as Common's pq_output_index numbers them. Counts are below
+	// 2^25 each, so the sum fits in a uint32.
+	ctx.PqVin = make([]*walletrpc.CompactTxIn, len(tx.pqInputs))
+	for i, pqInput := range tx.pqInputs {
+		ctx.PqVin[i] = pqInput.ToCompact()
+	}
+	ctx.PqVout = make([]*walletrpc.CompactPqTxOut, len(tx.pqOutputs))
+	for j, pqOutput := range tx.pqOutputs {
+		ctx.PqVout[j] = pqOutput.ToCompact(uint32(len(tx.transparentOutputs) + j))
+	}
 	return ctx
 }
 
