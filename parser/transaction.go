@@ -406,11 +406,22 @@ func (tx *Transaction) IronwoodActionsCount() int {
 	return len(tx.ironwoodActions)
 }
 
-// ToCompact converts the given (full) transaction to compact format.
+// isCoinbase reports whether the transaction is a coinbase transaction.
+// Per section 3.11 of the Zcash protocol specification, a coinbase
+// transaction has a single transparent input with a null prevout (all-zero
+// hash and 0xFFFFFFFF output index).
+func (tx *Transaction) isCoinbase() bool {
+	return len(tx.transparentInputs) == 1 &&
+		tx.transparentInputs[0].PrevTxHash == (hash32.T{}) &&
+		tx.transparentInputs[0].PrevTxOutIndex == 0xFFFFFFFF
+}
+
+// ToCompact converts the given (full) transaction to compact format. index is
+// the transaction's position in its block; a mempool transaction has index 0.
 func (tx *Transaction) ToCompact(index int) *walletrpc.CompactTx {
-	// we don't need to store the vin (transparent inputs) of a coinbase tx
+	// Coinbase transactions carry no spendable prevout in vin.
 	var vinLen int
-	if index > 0 {
+	if !tx.isCoinbase() {
 		vinLen = len(tx.transparentInputs)
 	}
 	ctx := &walletrpc.CompactTx{

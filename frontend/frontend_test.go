@@ -1248,13 +1248,67 @@ func TestSendTransactionOversized(t *testing.T) {
 type testmempooltx struct {
 	walletrpc.CompactTxStreamer_GetMempoolTxServer
 	sent int
+	txs  []*walletrpc.CompactTx
 }
 
 func (t *testmempooltx) Context() context.Context { return context.Background() }
 
 func (t *testmempooltx) Send(tx *walletrpc.CompactTx) error {
 	t.sent++
+	t.txs = append(t.txs, tx)
 	return nil
+}
+
+// A mempool transaction is never a coinbase transaction, so its compact form
+// must retain its transparent inputs even though its compact index is 0.
+func TestGetMempoolTxKeepsTransparentInputs(t *testing.T) {
+	testT = t
+	defer resetGlobals()
+	lwd, _ := testsetup()
+
+	// rawTxData[1] is ZIP 243 test vector 2: two transparent inputs plus
+	// Sapling spends and outputs.
+	txid := "6732cf8d67aac5b82a2a0f0217a7d4aa245b2adb0b97fd2d923dfc674415e221"
+	common.RawRequest = func(_ context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
+		switch method {
+		case "getrawmempool":
+			return json.Marshal([]string{txid})
+		case "getrawtransaction":
+			return json.Marshal(hex.EncodeToString(rawTxData[1]))
+		}
+		testT.Fatal("unexpected method", method)
+		return nil, nil
+	}
+	resp := &testmempooltx{}
+	req := &walletrpc.GetMempoolTxRequest{
+		PoolTypes: []walletrpc.PoolType{walletrpc.PoolType_TRANSPARENT, walletrpc.PoolType_SAPLING},
+	}
+	if err := lwd.GetMempoolTx(req, resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.txs) != 1 {
+		t.Fatalf("expected 1 mempool transaction, got %d", len(resp.txs))
+	}
+	ctx := resp.txs[0]
+	if len(ctx.Vin) != 2 {
+		t.Fatalf("expected 2 transparent inputs, got %d", len(ctx.Vin))
+	}
+	wantVin := []struct {
+		txidHex string
+		index   uint32
+	}{
+		{"56e551406a7ee8355656a21e43e38ce129fdadb759eddfa08f00fc8e567cef93", 19757510},
+		{"1a33590d3e8cf49b2627218f0c292fa66ada945fa55bb23548e33a83a562957a", 2477345073},
+	}
+	for i, w := range wantVin {
+		if hex.EncodeToString(ctx.Vin[i].PrevoutTxid) != w.txidHex || ctx.Vin[i].PrevoutIndex != w.index {
+			t.Fatalf("vin[%d]: have %x:%d, want %s:%d",
+				i, ctx.Vin[i].PrevoutTxid, ctx.Vin[i].PrevoutIndex, w.txidHex, w.index)
+		}
+	}
+	if len(ctx.Spends)+len(ctx.Outputs) == 0 {
+		t.Fatal("expected Sapling spends or outputs")
+	}
 }
 
 // An oversized exclude list must be rejected before the server allocates,
