@@ -1319,6 +1319,7 @@ func TestGetMempoolTxV7Transaction(t *testing.T) {
 	lwd, _ := testsetup()
 
 	prevHash := bytes.Repeat([]byte{0x42}, 32)
+	pqPrevHash := bytes.Repeat([]byte{0x99}, 32)
 	var transparent []byte
 	transparent = append(transparent, 0x01)                         // tx_in_count = 1
 	transparent = append(transparent, prevHash...)                  // prevout_hash
@@ -1327,7 +1328,15 @@ func TestGetMempoolTxV7Transaction(t *testing.T) {
 	transparent = append(transparent, 0x01)                         // tx_out_count = 1
 	transparent = append(transparent, 0xe8, 0x03, 0, 0, 0, 0, 0, 0) // value = 1000
 	transparent = append(transparent, 0x01, 0x51)                   // scriptPubKey = OP_TRUE
-	transparent = append(transparent, 0x00, 0x00, 0x00, 0x00)       // lock_time = 0
+	transparent = append(transparent, 0x01)                         // pq_in_count = 1
+	transparent = append(transparent, pqPrevHash...)                // pq prevout_hash
+	transparent = append(transparent, 0x05, 0x00, 0x00, 0x00)       // pq prevout_index = 5
+	transparent = append(transparent, 0xff, 0xff, 0xff, 0xff)       // pq nSequence
+	transparent = append(transparent, 0x01)                         // pq_out_count = 1
+	transparent = append(transparent, 0x90, 0x01, 0, 0, 0, 0, 0, 0) // pq value = 400
+	transparent = append(transparent, 0x00, 0x01)                   // format = 0, scheme = 1
+	transparent = append(transparent, bytes.Repeat([]byte{0x11}, 32)...)
+	transparent = append(transparent, 0x00, 0x00, 0x00, 0x00) // lock_time = 0
 
 	var raw []byte
 	raw = append(raw, 0x07, 0x00, 0x00, 0x80) // fOverwintered | version 7
@@ -1365,6 +1374,54 @@ func TestGetMempoolTxV7Transaction(t *testing.T) {
 	}
 	if len(ctx.Vout) != 1 || ctx.Vout[0].Value != 1000 {
 		t.Fatalf("unexpected v7 mempool vout: %+v", ctx.Vout)
+	}
+}
+
+// Until lightwallet-protocol adds compact PQ fields, a PQ-only v7 transaction
+// has no legacy or shielded compact fields, so FilterTxPool omits it from
+// GetMempoolTx replies even when PoolType_TRANSPARENT is requested.
+func TestGetMempoolTxV7PQOnlyDroppedByPoolFilter(t *testing.T) {
+	testT = t
+	defer resetGlobals()
+	lwd, _ := testsetup()
+
+	var transparent []byte
+	transparent = append(transparent, 0x00, 0x00)                   // tx_in_count = 0, tx_out_count = 0
+	transparent = append(transparent, 0x00)                         // pq_in_count = 0
+	transparent = append(transparent, 0x01)                         // pq_out_count = 1
+	transparent = append(transparent, 0x90, 0x01, 0, 0, 0, 0, 0, 0) // pq value = 400
+	transparent = append(transparent, 0x00, 0x01)                   // format = 0, scheme = 1
+	transparent = append(transparent, bytes.Repeat([]byte{0x22}, 32)...)
+
+	var raw []byte
+	raw = append(raw, 0x07, 0x00, 0x00, 0x80) // fOverwintered | version 7
+	raw = append(raw, 0xf7, 0xff, 0xff, 0xff) // ZIP248_VERSION_GROUP_ID
+	raw = append(raw, 0xfe, 0xff, 0xff, 0xff) // test consensus branch ID
+	raw = append(raw, 0x64, 0x00, 0x00, 0x00) // nExpiryHeight = 100
+	raw = append(raw, 0x00)                   // nValuePoolDeltas = 0
+	raw = append(raw, 0x01)                   // nEffectBundles = 1
+	raw = append(raw, 0x00, 0x00, byte(len(transparent)))
+	raw = append(raw, transparent...)
+	raw = append(raw, 0x00) // nAuthBundles = 0
+
+	txid := strings.Repeat("bb", 32)
+	common.RawRequest = func(_ context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
+		switch method {
+		case "getrawmempool":
+			return json.Marshal([]string{txid})
+		case "getrawtransaction":
+			return json.Marshal(hex.EncodeToString(raw))
+		}
+		testT.Fatal("unexpected method", method)
+		return nil, nil
+	}
+	resp := &testmempooltx{}
+	req := &walletrpc.GetMempoolTxRequest{PoolTypes: []walletrpc.PoolType{walletrpc.PoolType_TRANSPARENT}}
+	if err := lwd.GetMempoolTx(req, resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.txs) != 0 {
+		t.Fatalf("expected PQ-only tx to be filtered out, got %d txs", len(resp.txs))
 	}
 }
 
