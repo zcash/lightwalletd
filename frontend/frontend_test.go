@@ -1248,13 +1248,181 @@ func TestSendTransactionOversized(t *testing.T) {
 type testmempooltx struct {
 	walletrpc.CompactTxStreamer_GetMempoolTxServer
 	sent int
+	txs  []*walletrpc.CompactTx
 }
 
 func (t *testmempooltx) Context() context.Context { return context.Background() }
 
 func (t *testmempooltx) Send(tx *walletrpc.CompactTx) error {
 	t.sent++
+	t.txs = append(t.txs, tx)
 	return nil
+}
+
+// A mempool transaction is never a coinbase transaction, so its compact form
+// must retain its transparent inputs even though its compact index is 0.
+func TestGetMempoolTxKeepsTransparentInputs(t *testing.T) {
+	testT = t
+	defer resetGlobals()
+	lwd, _ := testsetup()
+
+	// rawTxData[1] is ZIP 243 test vector 2: two transparent inputs plus
+	// Sapling spends and outputs.
+	txid := "6732cf8d67aac5b82a2a0f0217a7d4aa245b2adb0b97fd2d923dfc674415e221"
+	common.RawRequest = func(_ context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
+		switch method {
+		case "getrawmempool":
+			return json.Marshal([]string{txid})
+		case "getrawtransaction":
+			return json.Marshal(hex.EncodeToString(rawTxData[1]))
+		}
+		testT.Fatal("unexpected method", method)
+		return nil, nil
+	}
+	resp := &testmempooltx{}
+	req := &walletrpc.GetMempoolTxRequest{
+		PoolTypes: []walletrpc.PoolType{walletrpc.PoolType_TRANSPARENT, walletrpc.PoolType_SAPLING},
+	}
+	if err := lwd.GetMempoolTx(req, resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.txs) != 1 {
+		t.Fatalf("expected 1 mempool transaction, got %d", len(resp.txs))
+	}
+	ctx := resp.txs[0]
+	if len(ctx.Vin) != 2 {
+		t.Fatalf("expected 2 transparent inputs, got %d", len(ctx.Vin))
+	}
+	wantVin := []struct {
+		txidHex string
+		index   uint32
+	}{
+		{"56e551406a7ee8355656a21e43e38ce129fdadb759eddfa08f00fc8e567cef93", 19757510},
+		{"1a33590d3e8cf49b2627218f0c292fa66ada945fa55bb23548e33a83a562957a", 2477345073},
+	}
+	for i, w := range wantVin {
+		if hex.EncodeToString(ctx.Vin[i].PrevoutTxid) != w.txidHex || ctx.Vin[i].PrevoutIndex != w.index {
+			t.Fatalf("vin[%d]: have %x:%d, want %s:%d",
+				i, ctx.Vin[i].PrevoutTxid, ctx.Vin[i].PrevoutIndex, w.txidHex, w.index)
+		}
+	}
+	if len(ctx.Spends)+len(ctx.Outputs) == 0 {
+		t.Fatal("expected Sapling spends or outputs")
+	}
+}
+
+// GetMempoolTx parses a ZIP 248 v7 transaction and retains its transparent
+// inputs and outputs.
+func TestGetMempoolTxV7Transaction(t *testing.T) {
+	testT = t
+	defer resetGlobals()
+	lwd, _ := testsetup()
+
+	prevHash := bytes.Repeat([]byte{0x42}, 32)
+	pqPrevHash := bytes.Repeat([]byte{0x99}, 32)
+	var transparent []byte
+	transparent = append(transparent, 0x01)                         // tx_in_count = 1
+	transparent = append(transparent, prevHash...)                  // prevout_hash
+	transparent = append(transparent, 0x03, 0x00, 0x00, 0x00)       // prevout_index = 3
+	transparent = append(transparent, 0xff, 0xff, 0xff, 0xff)       // nSequence
+	transparent = append(transparent, 0x01)                         // tx_out_count = 1
+	transparent = append(transparent, 0xe8, 0x03, 0, 0, 0, 0, 0, 0) // value = 1000
+	transparent = append(transparent, 0x01, 0x51)                   // scriptPubKey = OP_TRUE
+	transparent = append(transparent, 0x01)                         // pq_in_count = 1
+	transparent = append(transparent, pqPrevHash...)                // pq prevout_hash
+	transparent = append(transparent, 0x05, 0x00, 0x00, 0x00)       // pq prevout_index = 5
+	transparent = append(transparent, 0xff, 0xff, 0xff, 0xff)       // pq nSequence
+	transparent = append(transparent, 0x01)                         // pq_out_count = 1
+	transparent = append(transparent, 0x90, 0x01, 0, 0, 0, 0, 0, 0) // pq value = 400
+	transparent = append(transparent, 0x00, 0x01)                   // format = 0, scheme = 1
+	transparent = append(transparent, bytes.Repeat([]byte{0x11}, 32)...)
+	transparent = append(transparent, 0x00, 0x00, 0x00, 0x00) // lock_time = 0
+
+	var raw []byte
+	raw = append(raw, 0x07, 0x00, 0x00, 0x80) // fOverwintered | version 7
+	raw = append(raw, 0x20, 0xa3, 0x87, 0x87) // ZIP248_VERSION_GROUP_ID (0x8787A320)
+	raw = append(raw, 0xfe, 0xff, 0xff, 0xff) // test consensus branch ID
+	raw = append(raw, 0x64, 0x00, 0x00, 0x00) // nExpiryHeight = 100
+	raw = append(raw, 0x00)                   // nValuePoolDeltas = 0
+	raw = append(raw, 0x01)                   // nEffectBundles = 1
+	raw = append(raw, 0x00, 0x00, byte(len(transparent)))
+	raw = append(raw, transparent...)
+	raw = append(raw, 0x01, 0x00, 0x00, 0x02, 0x01, 0x00) // mAuthBundles
+
+	txid := strings.Repeat("aa", 32)
+	common.RawRequest = func(_ context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
+		switch method {
+		case "getrawmempool":
+			return json.Marshal([]string{txid})
+		case "getrawtransaction":
+			return json.Marshal(hex.EncodeToString(raw))
+		}
+		testT.Fatal("unexpected method", method)
+		return nil, nil
+	}
+	resp := &testmempooltx{}
+	req := &walletrpc.GetMempoolTxRequest{PoolTypes: []walletrpc.PoolType{walletrpc.PoolType_TRANSPARENT}}
+	if err := lwd.GetMempoolTx(req, resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.txs) != 1 {
+		t.Fatalf("expected 1 mempool transaction, got %d", len(resp.txs))
+	}
+	ctx := resp.txs[0]
+	if len(ctx.Vin) != 1 || !bytes.Equal(ctx.Vin[0].PrevoutTxid, prevHash) || ctx.Vin[0].PrevoutIndex != 3 {
+		t.Fatalf("unexpected v7 mempool vin: %+v", ctx.Vin)
+	}
+	if len(ctx.Vout) != 1 || ctx.Vout[0].Value != 1000 {
+		t.Fatalf("unexpected v7 mempool vout: %+v", ctx.Vout)
+	}
+}
+
+// Until lightwallet-protocol adds compact PQ fields, a PQ-only v7 transaction
+// has no legacy or shielded compact fields, so FilterTxPool omits it from
+// GetMempoolTx replies even when PoolType_TRANSPARENT is requested.
+func TestGetMempoolTxV7PQOnlyDroppedByPoolFilter(t *testing.T) {
+	testT = t
+	defer resetGlobals()
+	lwd, _ := testsetup()
+
+	var transparent []byte
+	transparent = append(transparent, 0x00, 0x00)                   // tx_in_count = 0, tx_out_count = 0
+	transparent = append(transparent, 0x00)                         // pq_in_count = 0
+	transparent = append(transparent, 0x01)                         // pq_out_count = 1
+	transparent = append(transparent, 0x90, 0x01, 0, 0, 0, 0, 0, 0) // pq value = 400
+	transparent = append(transparent, 0x00, 0x01)                   // format = 0, scheme = 1
+	transparent = append(transparent, bytes.Repeat([]byte{0x22}, 32)...)
+
+	var raw []byte
+	raw = append(raw, 0x07, 0x00, 0x00, 0x80) // fOverwintered | version 7
+	raw = append(raw, 0x20, 0xa3, 0x87, 0x87) // ZIP248_VERSION_GROUP_ID
+	raw = append(raw, 0xfe, 0xff, 0xff, 0xff) // test consensus branch ID
+	raw = append(raw, 0x64, 0x00, 0x00, 0x00) // nExpiryHeight = 100
+	raw = append(raw, 0x00)                   // nValuePoolDeltas = 0
+	raw = append(raw, 0x01)                   // nEffectBundles = 1
+	raw = append(raw, 0x00, 0x00, byte(len(transparent)))
+	raw = append(raw, transparent...)
+	raw = append(raw, 0x00) // nAuthBundles = 0
+
+	txid := strings.Repeat("bb", 32)
+	common.RawRequest = func(_ context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
+		switch method {
+		case "getrawmempool":
+			return json.Marshal([]string{txid})
+		case "getrawtransaction":
+			return json.Marshal(hex.EncodeToString(raw))
+		}
+		testT.Fatal("unexpected method", method)
+		return nil, nil
+	}
+	resp := &testmempooltx{}
+	req := &walletrpc.GetMempoolTxRequest{PoolTypes: []walletrpc.PoolType{walletrpc.PoolType_TRANSPARENT}}
+	if err := lwd.GetMempoolTx(req, resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.txs) != 0 {
+		t.Fatalf("expected PQ-only tx to be filtered out, got %d txs", len(resp.txs))
+	}
 }
 
 // An oversized exclude list must be rejected before the server allocates,
