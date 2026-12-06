@@ -15,6 +15,19 @@ enum PoolType {
     SAPLING = 2;
     ORCHARD = 3;
     IRONWOOD = 4;
+    // Post-quantum (PQ) transparent inputs and outputs: `CompactTx.pqVin` and
+    // `CompactTx.pqVout`. PQ value is transparent value, so this value selects
+    // data, not a separate chain value pool. `TRANSPARENT` does not select PQ
+    // data, and `PQ_TRANSPARENT` does not select `vin` or `vout`.
+    //
+    // A server that does not serve PQ transparent data MUST reject a
+    // `GetBlockRange` or `GetMempoolTx` request that names `PQ_TRANSPARENT`
+    // with an error, rather than return `CompactTx` values without PQ data.
+    // `GetBlockRangeNullifiers` returns no transparent data, so it ignores
+    // `PQ_TRANSPARENT` instead; see that method. Servers that predate this
+    // value may not know it and may return no data for it, so clients MUST
+    // check `LightdInfo.lightwalletProtocolVersion` before they name it.
+    PQ_TRANSPARENT = 5;
 }
 
 // A BlockID message contains identifiers to select a block: a height or a
@@ -35,7 +48,8 @@ message BlockID {
 // returned to include only data relevant to the requested pool types. Clients MUST
 // verify that the version of the server they are connected to are capable
 // of returning pruned and/or transparent data before setting `poolTypes`
-// to a non-empty value.
+// to a non-empty value, and that it serves `PQ_TRANSPARENT` before naming it:
+// a server that does not know a pool type may return no data for it.
 message BlockRange {
     BlockID start = 1;
     BlockID end = 2;
@@ -116,6 +130,10 @@ message LightdInfo {
     string upgradeName = 16;            // name of next pending network upgrade, empty if none scheduled
     uint64 upgradeHeight = 17;          // height of next pending upgrade, zero if none is scheduled
     string lightwalletProtocolVersion = 18; // version of https://github.com/zcash/lightwallet-protocol served by this server
+    // ztreamer / Bonsai extension, not yet in upstream lightwallet-protocol.
+    // True when this server's transparent address RPCs accept post-quantum
+    // transparent addresses and populate `GetAddressUtxosReply.pq`.
+    bool pqTransparentSupport = 19;
 }
 
 // TransparentAddressBlockFilter restricts the results of the GRPC methods that
@@ -123,10 +141,14 @@ message LightdInfo {
 // the specified block range. Non-default values for both the address and the
 // block range must be specified. Mempool transactions are not included.
 //
+// When `LightdInfo.pqTransparentSupport` is true, `address` may also be a
+// post-quantum (PQ) address: a ZIP 316 Revision 2 Unified Address that holds
+// one PQ receiver. See `Address`.
+//
 // The `poolTypes` field of the `range` argument should be ignored.
 // Implementations MAY consider it an error if any pool types are specified.
 message TransparentAddressBlockFilter {
-    string address = 1;     // t-address
+    string address = 1;     // legacy t-address or PQ transparent address
     BlockRange range = 2;   // start, end heights only
 }
 
@@ -154,11 +176,45 @@ message StandardFee {
     uint32 estimatorVersion = 2; // backend fee-estimator version, 0 = static ZIP 317 marginal fee
 }
 
+// Address strings.
+//
+// The address fields of `Address`, `AddressList`,
+// `TransparentAddressBlockFilter`, `GetAddressUtxosArg` and
+// `GetAddressUtxosReply` hold transparent addresses (t-addresses). When
+// `LightdInfo.pqTransparentSupport` is true, each of these strings may
+// instead be a post-quantum (PQ) address. The methods
+// that take them (`GetTaddressTxids`, `GetTaddressTransactions`,
+// `GetTaddressBalance`, `GetTaddressBalanceStream`, `GetAddressUtxos` and
+// `GetAddressUtxosStream`) then also look up the coins of PQ addresses.
+//
+// A PQ address is a ZIP 316 Revision 2 Unified Address with the
+// human-readable part `tu` on Mainnet, `turegtest` on Regtest and `tutest`
+// on other test networks. Its only data item is one PQ receiver: typecode
+// 0x04 (provisional), whose 32 bytes are the commitment of a format 0,
+// scheme 1 (Bonsai) output. A Unified Address with any other data item,
+// including a second receiver of any type, is not a PQ address. Metadata
+// items follow ZIP 316: Address Expiry (0xE0, 0xE1) is accepted and does not
+// affect the lookup, because an expired address can still hold coins; any
+// other MUST-understand item (0xE2 to 0xFC) makes the string invalid. A
+// server rejects a string longer than 256 characters, and accepts only the
+// human-readable part of the network it serves. The typecode is provisional
+// until a ZIP assigns it.
+//
+// Several strings can name one PQ key, for example with and without an
+// expiry item. A reply names the key by its canonical string: lowercase,
+// without metadata items, for the network the server serves.
+//
+// A server whose `pqTransparentSupport` is false returns `UNIMPLEMENTED` for
+// a valid PQ address. lightwalletd before v0.7.0-pq.0 returns
+// `INVALID_ARGUMENT`, because its address check accepts only t-addresses.
+// Either way, a wallet that sends a PQ address to such a server gets an
+// error, not an empty result. Clients MUST check `pqTransparentSupport`
+// before they send a PQ address.
 message Address {
-    string address = 1;
+    string address = 1;     // t-address or PQ address
 }
 message AddressList {
-    repeated string addresses = 1;
+    repeated string addresses = 1;  // t-addresses or PQ addresses
 }
 message Balance {
     int64 valueZat = 1;
@@ -211,20 +267,44 @@ message SubtreeRoot {
     uint64 completingBlockHeight = 4;       // The height of the block that completed this subtree in the main chain.
 }
 
+// Output metadata for a v7 post-quantum transparent output, which has no
+// legacy `scriptPubKey`.
+message PqOutputData {
+    // One-byte output format (`0` for format 0: SHA-256 commitment).
+    uint32 format = 1;
+    // One-byte signature scheme within `format` (`1` for Bonsai / ZPQ-SHA2-160).
+    uint32 scheme = 2;
+    // Commitment to the spending script body (32-byte SHA-256 hash for format 0).
+    bytes commitment = 3;
+}
+
 // Results are sorted by height, which makes it easy to issue another
 // request that picks up from where the previous left off.
+// When `LightdInfo.pqTransparentSupport` is true, `addresses` may contain
+// PQ addresses alongside legacy t-addresses. See `Address`.
 message GetAddressUtxosArg {
-    repeated string addresses = 1;
+    repeated string addresses = 1;  // t-addresses or PQ addresses
     uint64 startHeight = 2;
     uint32 maxEntries = 3; // zero means unlimited
 }
+// A transparent or PQ coin. For a PQ coin, `address` is the canonical PQ
+// address (see `Address`), `script` is empty, and `pq` holds the output's
+// format, scheme and commitment.
 message GetAddressUtxosReply {
     string address = 6;
     bytes txid = 1;
+    // Output index in the shared transparent outpoint space: legacy outputs
+    // occupy `0..n-1` and PQ outputs follow at `n + j`, where `n` is the
+    // transaction's transparent output count and `j` the output's position
+    // in the transparent bundle's PQ output list.
     int32 index = 2;
+    // Populated with the legacy `scriptPubKey` for P2PKH/P2SH outputs; empty
+    // for post-quantum transparent outputs (where `pq` is set instead).
     bytes script = 3;
     int64 valueZat = 4;
     uint64 height = 5;
+    // Present iff this UTXO is a v7 post-quantum transparent output.
+    PqOutputData pq = 7;
 }
 message GetAddressUtxosReplyList {
     repeated GetAddressUtxosReply addressUtxos = 1;
@@ -237,7 +317,8 @@ service CompactTxStreamer {
     // Return the compact block corresponding to the given block identifier.
     //
     // The returned `CompactBlock` includes transaction data for all value
-    // pools, including transparent inputs (`vin`) and outputs (`vout`). This
+    // pools, including transparent inputs (`vin`) and outputs (`vout`), and
+    // post-quantum transparent inputs (`pqVin`) and outputs (`pqVout`). This
     // differs from `GetBlockRange`, which supports filtering by pool type and
     // defaults to returning only shielded (Sapling, Orchard, and Ironwood)
     // data. Clients that require only data for specific pools should use
@@ -272,8 +353,11 @@ service CompactTxStreamer {
     // (Sapling spend nullifiers, Orchard action nullifiers, and Ironwood action
     // nullifiers). Transparent transaction data, Sapling outputs, full
     // Orchard/Ironwood action data, and commitment tree sizes are not included.
-    // Implementations MUST ignore any
-    // `PoolType::TRANSPARENT` member of the `poolTypes` field of the request.
+    // Implementations MUST ignore any `PoolType::TRANSPARENT` or
+    // `PoolType::PQ_TRANSPARENT` member of the `poolTypes` field of the
+    // request. This holds for a server that does not serve PQ transparent
+    // data too: the rule that such a server rejects `PQ_TRANSPARENT` does not
+    // apply to this method.
     //
     // Note: this method is deprecated; use `GetBlockRange` with the
     // appropriate `poolTypes` instead.
@@ -288,6 +372,7 @@ service CompactTxStreamer {
     rpc SendTransaction(RawTransaction) returns (SendResponse) {}
 
     // Return RawTransactions that match the given transparent address filter.
+    // The address may be a PQ address; see `Address`.
     //
     // Note: This function is misnamed, it returns complete `RawTransaction` values, not TxIds.
     // NOTE: this method is deprecated, please use GetTaddressTransactions instead.
@@ -295,8 +380,11 @@ service CompactTxStreamer {
 
     // Return the transactions corresponding to the given t-address within the given block range.
     // Mempool transactions are not included in the results.
+    // The address may be a PQ address; see `Address`.
     rpc GetTaddressTransactions(TransparentAddressBlockFilter) returns (stream RawTransaction) {}
 
+    // Return the total balance of the given addresses, which may include PQ
+    // addresses; see `Address`.
     rpc GetTaddressBalance(AddressList) returns (Balance) {}
     rpc GetTaddressBalanceStream(stream Address) returns (Balance) {}
 
@@ -329,6 +417,8 @@ service CompactTxStreamer {
     // for the specified shielded protocol (Sapling, Orchard, or Ironwood).
     rpc GetSubtreeRoots(GetSubtreeRootsArg) returns (stream SubtreeRoot) {}
 
+    // Return the unspent outputs of the given addresses, which may include
+    // PQ addresses; see `Address` and `GetAddressUtxosReply`.
     rpc GetAddressUtxos(GetAddressUtxosArg) returns (GetAddressUtxosReplyList) {}
     rpc GetAddressUtxosStream(GetAddressUtxosArg) returns (stream GetAddressUtxosReply) {}
 

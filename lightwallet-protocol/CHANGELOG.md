@@ -5,6 +5,53 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this library adheres to Rust's notion of
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.7.0-pq.0] - 2026-12-04
+
+This is a pre-release of the valargroup fork for the post-quantum transparent
+pilot on Regtest. The PQ transaction layout (PQ input and output lists in the
+v7 transparent bundle, Common #774) is a draft pending the ZIP 248 owners, so
+field numbers and names may change before an upstream release.
+
+### Added
+- `compact_formats.CompactPqTxOut`, which represents an output of the
+  post-quantum (PQ) output list of a v7 transaction's transparent bundle. Its
+  `index` is the output's index `n + j` in its transaction's outpoint space.
+  Its fields are `value` (1), `format` (2), `scheme` (3), `commitment` (4) and
+  `index` (5).
+- `compact_formats.CompactTx` has added fields `pqVin` and `pqVout`, which
+  represent the PQ inputs and outputs of the transparent bundle.
+- `service.PoolType` has added value `PQ_TRANSPARENT`, which selects `pqVin`
+  and `pqVout`. A server that does not serve PQ transparent data must reject a
+  `GetBlockRange` or `GetMempoolTx` request that names it.
+- `service.LightdInfo` has added field `pqTransparentSupport` (19). It is true
+  when the transparent address methods accept PQ addresses.
+- `service.PqOutputData`, which holds the `format`, `scheme` and `commitment`
+  of a PQ transparent output.
+- `service.GetAddressUtxosReply` has added field `pq` (7), which is present
+  only for a PQ coin.
+
+### Changed
+- `GetBlock` returns `pqVin` and `pqVout`. `GetBlockRangeNullifiers` ignores
+  `PQ_TRANSPARENT`.
+- `CompactTxIn.prevoutIndex` is documented as an index in the outpoint space,
+  which PQ outputs share with transparent outputs.
+- `CompactTx.fee` documents the explicit fee of a v7 transaction: the negated
+  fee-bundle delta, available to stateless servers too. A coinbase
+  transaction pays no fee.
+- The address arguments of `GetTaddressTxids`, `GetTaddressTransactions`,
+  `GetTaddressBalance`, `GetTaddressBalanceStream`, `GetAddressUtxos` and
+  `GetAddressUtxosStream` may be PQ addresses when
+  `LightdInfo.pqTransparentSupport` is true. A PQ address is a ZIP 316
+  Revision 2 Unified Address (`tu`, `tutest` or `turegtest`) whose only data
+  item is one PQ receiver, typecode 0x04 (provisional). Address Expiry items
+  are accepted and ignored; strings over 256 characters are rejected. A
+  `GetAddressUtxosReply` for a PQ coin names the key by its canonical address
+  (lowercase, without metadata), has an empty `script`, sets `pq`, and its
+  `index` is the outpoint index `n + j`. A server
+  without PQ support returns `Unimplemented` for a valid PQ address, and an
+  older lightwalletd returns `InvalidArgument`. Clients must check
+  `pqTransparentSupport` before they send a PQ address.
+
 ## [v0.6.0] - 2026-10-19
 
 ### Added
