@@ -134,6 +134,9 @@ message LightdInfo {
     // True when this server's transparent address RPCs accept post-quantum
     // transparent addresses and populate `GetAddressUtxosReply.pq`.
     bool pqTransparentSupport = 19;
+    // True when this server serves `GetPqReceiverHistory`. Only a server whose
+    // `pqTransparentSupport` is true sets it.
+    bool pqReceiverHistorySupport = 20;
 }
 
 // TransparentAddressBlockFilter restricts the results of the GRPC methods that
@@ -267,6 +270,19 @@ message SubtreeRoot {
     uint64 completingBlockHeight = 4;       // The height of the block that completed this subtree in the main chain.
 }
 
+// A request for the history of one PQ receiver. `receiver` names the receiver
+// by its output format, scheme and commitment, not by an address string, so
+// the request does not depend on address encoding, and must be a format 0,
+// scheme 1 (Bonsai) output. `range.start` gives only a height, no greater
+// than `range.end`'s. `range.end` gives both the height and the 32-byte hash,
+// in protocol order, of the block that ends the chain the reply describes.
+// `range.poolTypes` must be empty. Servers answer other requests with
+// `INVALID_ARGUMENT`.
+message PqReceiverHistoryRequest {
+    PqOutputData receiver = 1;
+    BlockRange range = 2;
+}
+
 // Output metadata for a v7 post-quantum transparent output, which has no
 // legacy `scriptPubKey`.
 message PqOutputData {
@@ -382,6 +398,22 @@ service CompactTxStreamer {
     // Mempool transactions are not included in the results.
     // The address may be a PQ address; see `Address`.
     rpc GetTaddressTransactions(TransparentAddressBlockFilter) returns (stream RawTransaction) {}
+
+    // Return, in chain order, every transaction in `range` on the chain that
+    // ends at `range.end` that either creates a PQ output to `receiver` or
+    // spends one created in `range`. Each transaction is returned once.
+    // Mempool transactions are never returned, and each row's `height` is its
+    // mined height.
+    //
+    // Successful end of stream certifies that the reply is complete for that
+    // chain, including an empty reply. If the server cannot certify that,
+    // for example because `range.end` is no longer on its best chain, it
+    // returns `ABORTED`, and the client retries at a new tip. Clients discard
+    // every row already received when the stream ends with an error.
+    //
+    // Servers that predate this method return `UNIMPLEMENTED`. Clients MUST
+    // check `LightdInfo.pqReceiverHistorySupport` before they call it.
+    rpc GetPqReceiverHistory(PqReceiverHistoryRequest) returns (stream RawTransaction) {}
 
     // Return the total balance of the given addresses, which may include PQ
     // addresses; see `Address`.
