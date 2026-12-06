@@ -41,7 +41,7 @@ func requestBounds(v any) []repeatedBound {
 		return []repeatedBound{{field: 1, name: "exclude_txid_suffixes", max: maxDecodedExcludes}, poolTypes}
 	case *walletrpc.BlockRange:
 		return []repeatedBound{poolTypes}
-	case *walletrpc.TransparentAddressBlockFilter, *walletrpc.PqReceiverHistoryRequest:
+	case *walletrpc.TransparentAddressBlockFilter:
 		rangePoolTypes := poolTypes
 		rangePoolTypes.name = "range.poolTypes"
 		return []repeatedBound{{field: 2, name: "range", inner: []repeatedBound{rangePoolTypes}}}

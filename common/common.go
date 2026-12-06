@@ -359,8 +359,6 @@ func GetLightdInfo() (*walletrpc.LightdInfo, error) {
 
 		LightwalletProtocolVersion: LightwalletProtocolVersion,
 		PqTransparentSupport:       pqSupported,
-		// Darksidewalletd's stub node has no getblockhash or PQ address index.
-		PqReceiverHistorySupport: pqSupported && !DarksideEnabled,
 	}, nil
 }
 

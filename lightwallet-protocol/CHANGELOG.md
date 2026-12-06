@@ -5,15 +5,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this library adheres to Rust's notion of
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Added
-- `service.LightdInfo` has added field `pqReceiverHistorySupport` (20). It is
-  true when the server serves `GetPqReceiverHistory`.
-- `service.PqReceiverHistoryRequest` and the `GetPqReceiverHistory` method,
-  which return the receipts of one PQ receiver in a block range and the
-  transactions that spend them, on the chain that ends at a given block hash.
-
 ## [v0.7.0-pq.0] - 2026-12-04
 
 This is a pre-release of the valargroup fork for the post-quantum transparent

@@ -92,8 +92,6 @@ func TestBoundedCodecLimits(t *testing.T) {
 			func() proto.Message { return &walletrpc.TransparentAddressBlockFilter{} }},
 		{"TransparentAddressBlockFilter range.poolTypes over 3 ranges", inRange(packedPoolTypes, 3), maxDecodedPoolTypes,
 			func() proto.Message { return &walletrpc.TransparentAddressBlockFilter{} }},
-		{"PqReceiverHistoryRequest range.poolTypes over 3 ranges", inRange(packedPoolTypes, 3), maxDecodedPoolTypes,
-			func() proto.Message { return &walletrpc.PqReceiverHistoryRequest{} }},
 	} {
 		// At the limit the message decodes exactly as the stock codec decodes it.
 		atLimit := tc.encode(tc.limit)
