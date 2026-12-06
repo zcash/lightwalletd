@@ -5,8 +5,9 @@
 // Package pqaddress decodes and encodes post-quantum (PQ) addresses.
 //
 // A PQ address is a ZIP 316 Revision 2 Unified Address whose only data item
-// is one PQ receiver: typecode 0x04 (provisional), whose 32 bytes are the
-// commitment of a format 0, scheme 1 (Bonsai) output. Its human-readable part
+// is one PQ receiver: typecode 0x04 (provisional), whose 33 bytes are a
+// 1-byte signature scheme followed by the 32-byte commitment of a format 0
+// output. Its human-readable part
 // (HRP) names the network: "tu" (Mainnet), "tutest" (Testnet and other test
 // networks) or "turegtest" (Regtest). Address Expiry items (0xE0, 0xE1) are
 // accepted and ignored, because an expired address can still hold coins. Any
@@ -38,6 +39,7 @@ const (
 
 	pqTypecode     = 0x04
 	commitmentLen  = 32
+	pqReceiverLen  = 1 + commitmentLen
 	paddingLen     = 16
 	metadataMin    = 0xC0
 	metadataMax    = 0xFC
@@ -56,9 +58,9 @@ type Lock struct {
 }
 
 // Defined reports whether (Format, Scheme) names a parameter set with a PQ
-// address. Typecode 0x04 is format 0, scheme 1 (Bonsai).
+// address. Typecode 0x04 carries format 0 with any 1-byte scheme.
 func (l Lock) Defined() bool {
-	return l.Format == 0 && l.Scheme == 1
+	return l.Format == 0
 }
 
 // ErrInvalid is the error for a string that is not a valid PQ address.
@@ -112,19 +114,19 @@ func Decode(s string) (string, Lock, error) {
 	if string(pad) != string(hrpPadding(hrp)) {
 		return "", Lock{}, invalid("bad padding")
 	}
-	commitment, err := parseItems(items)
+	receiver, err := parseItems(items)
 	if err != nil {
 		return "", Lock{}, err
 	}
-	lock := Lock{Format: 0, Scheme: 1}
-	copy(lock.Commitment[:], commitment)
+	lock := Lock{Format: 0, Scheme: receiver[0]}
+	copy(lock.Commitment[:], receiver[1:])
 	return hrp, lock, nil
 }
 
 // parseItems applies the lookup rule to the raw items of a Unified Address
-// and returns the PQ receiver's commitment.
+// and returns the PQ receiver's 33-byte payload (scheme || commitment).
 func parseItems(b []byte) ([]byte, error) {
-	var commitment []byte
+	var receiver []byte
 	data := 0
 	prev := int64(-1)
 	for len(b) > 0 {
@@ -154,16 +156,16 @@ func parseItems(b []byte) ([]byte, error) {
 			// An unknown SHOULD-understand item is ignored.
 		default:
 			data++
-			if tc != pqTypecode || l != commitmentLen {
+			if tc != pqTypecode || l != pqReceiverLen {
 				return nil, invalid("not a single PQ receiver")
 			}
-			commitment = value
+			receiver = value
 		}
 	}
 	if data != 1 {
 		return nil, invalid("not a single PQ receiver")
 	}
-	return commitment, nil
+	return receiver, nil
 }
 
 // readCompactSize reads a minimally encoded CompactSize no greater than
@@ -218,7 +220,7 @@ func Encode(hrp string, lock Lock) string {
 	if !lock.Defined() {
 		panic("pqaddress: no PQ address for this format and scheme")
 	}
-	raw := append([]byte{pqTypecode, commitmentLen}, lock.Commitment[:]...)
+	raw := append([]byte{pqTypecode, pqReceiverLen, lock.Scheme}, lock.Commitment[:]...)
 	return encodeUA(hrp, raw)
 }
 
