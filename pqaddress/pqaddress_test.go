@@ -73,14 +73,17 @@ func vectorLock() Lock {
 	return l
 }
 
-func pqItem(c []byte) []byte { return append([]byte{0x04, byte(len(c))}, c...) }
+func pqItem(c []byte) []byte {
+	payload := append([]byte{1}, c...)
+	return append([]byte{0x04, byte(len(payload))}, payload...)
+}
 
 func TestEncodeDecodeRoundTrip(t *testing.T) {
 	lock := vectorLock()
 	for _, tc := range []struct {
 		hrp string
 		len int
-	}{{HRPMainnet, 89}, {HRPTestnet, 93}, {HRPRegtest, 96}} {
+	}{{HRPMainnet, 91}, {HRPTestnet, 95}, {HRPRegtest, 98}} {
 		s := Encode(tc.hrp, lock)
 		if len(s) != tc.len || !strings.HasPrefix(s, tc.hrp+"1") {
 			t.Errorf("Encode(%q) = %q (%d chars), want %d chars", tc.hrp, s, len(s), tc.len)
@@ -176,10 +179,10 @@ func TestDecodeRejects(t *testing.T) {
 		"unknown MUST-understand":     encodeUA(HRPMainnet, append(pqItem(c), 0xE2, 0)),
 		"MUST-understand 0xFC":        encodeUA(HRPMainnet, append(pqItem(c), 0xFC, 1, 0)),
 		"metadata only":               encodeUA(HRPMainnet, append([]byte{0xC3, 30}, make([]byte, 30)...)),
-		"31-byte commitment":          encodeUA(HRPMainnet, pqItem(c[:31])),
-		"33-byte commitment":          encodeUA(HRPMainnet, pqItem(append(append([]byte(nil), c...), 0))),
-		"non-minimal typecode":        encodeUA(HRPMainnet, append([]byte{0xfd, 0x04, 0x00, 32}, c...)),
-		"non-minimal length":          encodeUA(HRPMainnet, append([]byte{0x04, 0xfd, 32, 0}, c...)),
+		"32-byte bare commitment":     encodeUA(HRPMainnet, append([]byte{0x04, 32}, c...)),
+		"34-byte format-prefixed":     encodeUA(HRPMainnet, append([]byte{0x04, 34, 0, 1}, c...)),
+		"non-minimal typecode":        encodeUA(HRPMainnet, append([]byte{0xfd, 0x04, 0x00, 33, 1}, c...)),
+		"non-minimal length":          encodeUA(HRPMainnet, append([]byte{0x04, 0xfd, 33, 0, 1}, c...)),
 		"truncated item":              encodeUA(HRPMainnet, append(pqItem(c), 0xC3, 9, 1)),
 		"too short for F4Jumble":      bech32mEncode("tu", make([]byte, 37)),
 	}
@@ -385,8 +388,8 @@ func isValidPaymentUA(s, network string) bool {
 					return false
 				}
 				onlyTransparent = false
-			case pqTypecode: // Bonsai
-				if l != commitmentLen {
+			case pqTypecode: // PQ receiver (scheme || commitment)
+				if l != pqReceiverLen {
 					return false
 				}
 				hasBonsai = true

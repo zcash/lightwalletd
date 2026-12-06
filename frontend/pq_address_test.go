@@ -25,10 +25,10 @@ import (
 // under each network's human-readable part. pqAddrRegtestExpiry names the same
 // key as pqAddrRegtest with an Address Expiry Height item (height 16).
 const (
-	pqAddrMainnet       = "tu1rmgfhfqetv90cw9z2tamqlsz5rlxtjgk5a4fjfj6v8gtz266zxcx24ns7ljlcxsklas92ltmkrq2d8e0tgch8z"
-	pqAddrTestnet       = "tutest1z835f6746qqwjqvtmw3jddp7zht3sun56p4vgsrhpuskxr3xnj8fu4ckfhn3a40k7ajwvpywcsgyst7flk80ga"
-	pqAddrRegtest       = "turegtest10s35x08cpd5ljq449xyrln8xzfdamax0rf4ru06jjpd006t5wahs08gg8z6ddve9lu9zkneqxc9l5un57wezsy"
-	pqAddrRegtestExpiry = "turegtest17l00nrky2c0j48gkk6td42c4zy77xg3lemsmyl4c2v2jmqvyvqr5uxnzhnwdn9rjwecmh46lu903n4f3vk69q0wglqxwa8va"
+	pqAddrMainnet       = "tu1yweadkt6xp0s309relwhm44njehv35xdy64edhdmt9kwezxzyl3ecd6xnr3tapsgwqfv8u3j4dserc6h8ctuvh58"
+	pqAddrTestnet       = "tutest1t608s4t9qzr0a06wdfgs0z98fn6d25xts7m43dw0dur6h8npwtxjgttq5kaz9rjhsmw5mm39v5x3mtvqpu703tfx"
+	pqAddrRegtest       = "turegtest1mhglswmzvy6tezcwhg9ka3gtk4wpz4d2fhncx0fyw0jyg5qcn4ex66te43g332hutsrayxuglaxlg46ry5uyjr6z"
+	pqAddrRegtestExpiry = "turegtest1hk7793e4xk9k7vseukkrqc9d46n289gswm2nt3kem5tpy6hvtx3xgqvq9kxprj9rj4asq99e4km3n2pevjsmqgv05gcs5g7ghr"
 )
 
 func vectorCommitment() []byte {
