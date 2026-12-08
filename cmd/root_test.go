@@ -152,3 +152,46 @@ func TestEnsureLogFile(t *testing.T) {
 		t.Errorf("directory as log file: want an error naming --log-file, got %v", err)
 	}
 }
+
+func TestCreateDataDirs(t *testing.T) {
+	dir := t.TempDir()
+
+	dataDir := filepath.Join(dir, "data")
+	dbPath := filepath.Join(dataDir, "db")
+	if err := createDataDirs(dataDir, dbPath); err != nil {
+		t.Fatalf("creating fresh data and db directories: %v", err)
+	}
+	if info, err := os.Stat(dbPath); err != nil || !info.IsDir() {
+		t.Fatalf("db directory was not created: %v", err)
+	}
+	if err := createDataDirs(dataDir, dbPath); err != nil {
+		t.Errorf("existing directories should be accepted: %v", err)
+	}
+
+	// A regular file where a directory is needed makes MkdirAll fail on
+	// every platform, without depending on permissions.
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	blockedData := filepath.Join(blocker, "data")
+	err := createDataDirs(blockedData, filepath.Join(blockedData, "db"))
+	if err == nil || !strings.Contains(err.Error(), "--data-dir") ||
+		!strings.Contains(err.Error(), "data directory") {
+		t.Errorf("blocked data directory: want an error naming --data-dir, got %v", err)
+	}
+
+	dataDir2 := filepath.Join(dir, "data2")
+	if err := os.Mkdir(dataDir2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	blockedDB := filepath.Join(dataDir2, "db")
+	if err := os.WriteFile(blockedDB, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err = createDataDirs(dataDir2, blockedDB)
+	if err == nil || !strings.Contains(err.Error(), "--data-dir") ||
+		!strings.Contains(err.Error(), "db directory") {
+		t.Errorf("blocked db directory: want an error naming --data-dir, got %v", err)
+	}
+}

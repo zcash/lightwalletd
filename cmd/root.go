@@ -161,6 +161,21 @@ func checkRequiredFiles(opts *common.Options, exists func(string) bool) error {
 	return nil
 }
 
+// createDataDirs creates the data directory and its db subdirectory. Its error
+// names --data-dir and the cause: the default, /var/lib/lightwalletd, is often
+// not writable by the user running lightwalletd.
+func createDataDirs(dataDir, dbPath string) error {
+	if err := os.MkdirAll(dataDir, 0755); err != nil {
+		return fmt.Errorf("can't create data directory %q (%v); set --data-dir to a "+
+			"writable directory", dataDir, err)
+	}
+	if err := os.MkdirAll(dbPath, 0755); err != nil {
+		return fmt.Errorf("can't create db directory %q (%v); set --data-dir to a "+
+			"writable directory", dbPath, err)
+	}
+	return nil
+}
+
 // serverOptions returns the gRPC options common to the TLS and plaintext
 // servers. MaxConcurrentStreams is the important one: unset, gRPC omits
 // SETTINGS_MAX_CONCURRENT_STREAMS from the connection preface, telling every
@@ -256,7 +271,9 @@ func startServer(opts *common.Options) error {
 					"cert_file": opts.TLSCertPath,
 					"key_path":  opts.TLSKeyPath,
 					"error":     err,
-				}).Fatal("couldn't load TLS credentials")
+				}).Fatal("couldn't load TLS credentials; check the files given by --tls-cert " +
+					"and --tls-key, or, for testing only, use --gen-cert-very-insecure or " +
+					"--no-tls-very-insecure")
 			}
 		}
 		serverOpts = append(serverOpts, grpc.Creds(transportCreds))
@@ -389,12 +406,8 @@ func startServer(opts *common.Options) error {
 	os.Remove(filepath.Join(dbPath, "lengths"))
 	os.Remove(filepath.Join(dbPath, "lengths-corrupted"))
 
-	if err := os.MkdirAll(opts.DataDir, 0755); err != nil {
-		os.Stderr.WriteString(fmt.Sprintf("\n  ** Can't create data directory: %s\n\n", opts.DataDir))
-		os.Exit(1)
-	}
-	if err := os.MkdirAll(dbPath, 0755); err != nil {
-		os.Stderr.WriteString(fmt.Sprintf("\n  ** Can't create db directory: %s\n\n", dbPath))
+	if err := createDataDirs(opts.DataDir, dbPath); err != nil {
+		os.Stderr.WriteString(fmt.Sprintf("\n  ** %s\n\n", err))
 		os.Exit(1)
 	}
 	var cache *common.BlockCache
@@ -449,7 +462,7 @@ func startServer(opts *common.Options) error {
 		common.Log.WithFields(logrus.Fields{
 			"bind_addr": opts.GRPCBindAddr,
 			"error":     err,
-		}).Fatal("couldn't create listener")
+		}).Fatal("couldn't create listener; set --grpc-bind-addr to a free host:port")
 	}
 
 	// Signal handler for graceful stops
