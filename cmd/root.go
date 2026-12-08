@@ -86,25 +86,13 @@ var rootCmd = &cobra.Command{
 		delete(settings, "rpcpassword")
 		common.Log.Debugf("Options: %v\n", settings)
 
-		filesThatShouldExist := []string{
-			opts.LogFile,
+		err := ensureLogFile(opts.LogFile)
+		if err == nil {
+			err = checkRequiredFiles(opts, fileExists)
 		}
-		if !fileExists(opts.LogFile) {
-			os.OpenFile(opts.LogFile, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0666)
-		}
-		if !opts.Darkside && (opts.RPCUser == "" || opts.RPCPassword == "" || opts.RPCHost == "" || opts.RPCPort == "") {
-			filesThatShouldExist = append(filesThatShouldExist, opts.ZcashConfPath)
-		}
-		if !opts.NoTLSVeryInsecure && !opts.GenCertVeryInsecure {
-			filesThatShouldExist = append(filesThatShouldExist,
-				opts.TLSCertPath, opts.TLSKeyPath)
-		}
-
-		for _, filename := range filesThatShouldExist {
-			if !fileExists(filename) {
-				os.Stderr.WriteString(fmt.Sprintf("\n  ** File does not exist: %s\n\n", filename))
-				common.Log.Fatal("required file ", filename, " does not exist")
-			}
+		if err != nil {
+			os.Stderr.WriteString(fmt.Sprintf("\n  ** %s\n\n", err))
+			common.Log.Fatal(err)
 		}
 
 		// Start server and block, or exit
@@ -122,6 +110,55 @@ func fileExists(filename string) bool {
 		return false
 	}
 	return !info.IsDir()
+}
+
+// ensureLogFile creates the log file if it does not exist yet, so that a bad
+// --log-file is reported before startup, with the reason and the flag to
+// change. An empty path means no log file (startServer then logs to stderr).
+func ensureLogFile(path string) error {
+	if path == "" || fileExists(path) {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0666)
+	if err != nil && !os.IsExist(err) {
+		return fmt.Errorf("cannot create log file %q (%v); set --log-file to a writable file path", path, err)
+	}
+	if f != nil {
+		f.Close()
+	}
+	if !fileExists(path) {
+		return fmt.Errorf("log file %q is not a regular file; set --log-file to a writable file path", path)
+	}
+	return nil
+}
+
+// checkRequiredFiles returns an error for the first file that opts needs but
+// that does not exist. The message names the flags that control the file, so
+// an operator who relied on a default path (such as ./zcash.conf) knows what to
+// set. exists is fileExists, except in tests.
+func checkRequiredFiles(opts *common.Options, exists func(string) bool) error {
+	rpcFlagsComplete := opts.RPCUser != "" && opts.RPCPassword != "" &&
+		opts.RPCHost != "" && opts.RPCPort != ""
+	if !opts.Darkside && !rpcFlagsComplete && !exists(opts.ZcashConfPath) {
+		return fmt.Errorf("RPC config file %q does not exist; set --zcash-conf-path "+
+			"to your zebrad.toml (or zcash.conf), or pass all of --rpchost, --rpcport, "+
+			"--rpcuser and --rpcpassword", opts.ZcashConfPath)
+	}
+	if opts.NoTLSVeryInsecure || opts.GenCertVeryInsecure {
+		return nil
+	}
+	tlsFiles := []struct{ what, path, flag string }{
+		{"TLS certificate", opts.TLSCertPath, "--tls-cert"},
+		{"TLS key", opts.TLSKeyPath, "--tls-key"},
+	}
+	for _, f := range tlsFiles {
+		if !exists(f.path) {
+			return fmt.Errorf("%s %q does not exist; set %s (TLS needs both --tls-cert "+
+				"and --tls-key), or, for testing only, use --gen-cert-very-insecure or "+
+				"--no-tls-very-insecure", f.what, f.path, f.flag)
+		}
+	}
+	return nil
 }
 
 // serverOptions returns the gRPC options common to the TLS and plaintext
