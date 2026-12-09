@@ -220,10 +220,15 @@ func (s *lwdStreamer) GetTaddressTransactions(addressBlockFilter *walletrpc.Tran
 	}
 
 	for _, txidstr := range txids {
-		txidBigEndian, _ := hex.DecodeString(txidstr)
+		txidBigEndian, err := hash32.Decode(txidstr)
+		if err != nil {
+			// The backend's reply is data, not something to crash on.
+			return status.Errorf(codes.Internal,
+				"GetTaddressTransactions: getaddresstxids returned an invalid txid %q", txidstr)
+		}
 		// Txid is read as a string, which is in big-endian order. But when converting
 		// to bytes, it should be little-endian
-		txHash := hash32.ReverseSlice(txidBigEndian)
+		txHash := hash32.ToSlice(hash32.Reverse(txidBigEndian))
 		tx, err := s.GetTransaction(timeout, &walletrpc.TxFilter{Hash: txHash})
 		if err != nil {
 			return err
@@ -1025,12 +1030,12 @@ func parseMempoolTx(txidstr string, result json.RawMessage) (*parser.Transaction
 	if len(txdata) > 0 {
 		return nil, errors.New("extra data deserializing transaction")
 	}
-	txidBigEndian, err := hex.DecodeString(txidstr)
+	txidBigEndian, err := hash32.Decode(txidstr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode txid: %w", err)
 	}
 	// convert from big endian bytes to little endian and set as the txid
-	tx.SetTxID(hash32.Reverse(hash32.FromSlice(txidBigEndian)))
+	tx.SetTxID(hash32.Reverse(txidBigEndian))
 	return tx, nil
 }
 
@@ -1135,7 +1140,7 @@ func getAddressUtxos(ctx context.Context, arg *walletrpc.GetAddressUtxosArg, f f
 			break
 		}
 
-		txidBigEndian, err := hex.DecodeString(utxo.Txid)
+		txidBigEndian, err := hash32.Decode(utxo.Txid)
 		if err != nil {
 			return status.Errorf(codes.Internal,
 				"getAddressUtxos: failed decode txid, error: %s", err.Error())
@@ -1148,7 +1153,7 @@ func getAddressUtxos(ctx context.Context, arg *walletrpc.GetAddressUtxosArg, f f
 		// When expressed as bytes, a txid must be little-endian.
 		err = f(&walletrpc.GetAddressUtxosReply{
 			Address:  utxo.Address,
-			Txid:     hash32.ReverseSlice(txidBigEndian),
+			Txid:     hash32.ToSlice(hash32.Reverse(txidBigEndian)),
 			Index:    int32(utxo.OutputIndex),
 			Script:   scriptBytes,
 			ValueZat: int64(utxo.Satoshis),
