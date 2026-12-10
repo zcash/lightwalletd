@@ -206,9 +206,8 @@ func (s *lwdStreamer) GetTaddressTransactions(addressBlockFilter *walletrpc.Tran
 
 	result, rpcErr := common.RawRequest(timeout, "getaddresstxids", params)
 
-	// For some reason, the error responses are not JSON
 	if rpcErr != nil {
-		return status.Errorf(codes.InvalidArgument,
+		return status.Errorf(addressIndexCode(rpcErr),
 			"GetTaddressTransactions: getaddresstxids failed, error: %s", rpcErr.Error())
 	}
 
@@ -729,14 +728,7 @@ func getTaddressBalanceZcashdRpc(ctx context.Context, addressList []string) (*wa
 
 	result, rpcErr := common.RawRequest(ctx, "getaddressbalance", params)
 	if rpcErr != nil {
-		code := codes.Unknown
-		switch {
-		case strings.Contains(rpcErr.Error(), "Invalid address"):
-			code = codes.InvalidArgument
-		case strings.Contains(rpcErr.Error(), "No information available"):
-			code = codes.NotFound
-		}
-		return nil, status.Errorf(code,
+		return nil, status.Errorf(addressIndexCode(rpcErr),
 			"getTaddressBalanceZcashdRpc: getaddressbalance error: %s", rpcErr.Error())
 	}
 	var balanceReply common.ZcashdRpcReplyGetaddressbalance
@@ -746,6 +738,23 @@ func getTaddressBalanceZcashdRpc(ctx context.Context, addressList []string) (*wa
 			"getTaddressBalanceZcashdRpc: failed to unmarshal getaddressbalance reply, error: %s", err.Error())
 	}
 	return &walletrpc.Balance{ValueZat: balanceReply.Balance}, nil
+}
+
+// addressIndexCode maps a failed address-index RPC error to a gRPC code.
+func addressIndexCode(err error) codes.Code {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return status.FromContextError(err).Code()
+	}
+	var rpcErr *btcjson.RPCError
+	if errors.As(err, &rpcErr) {
+		switch rpcErr.Code {
+		case btcjson.ErrRPCInvalidAddressOrKey,
+			btcjson.ErrRPCInvalidParameter,
+			btcjson.ErrRPCInvalidParams.Code:
+			return codes.InvalidArgument
+		}
+	}
+	return codes.Unknown
 }
 
 // GetTaddressBalance returns the total balance for a list of taddrs
@@ -1113,14 +1122,7 @@ func getAddressUtxos(ctx context.Context, arg *walletrpc.GetAddressUtxosArg, f f
 	params := []json.RawMessage{param}
 	result, rpcErr := common.RawRequest(ctx, "getaddressutxos", params)
 	if rpcErr != nil {
-		code := codes.Unknown
-		switch {
-		case strings.Contains(rpcErr.Error(), "Invalid address"):
-			code = codes.InvalidArgument
-		case strings.Contains(rpcErr.Error(), "No information available"):
-			code = codes.NotFound
-		}
-		return status.Errorf(code,
+		return status.Errorf(addressIndexCode(rpcErr),
 			"getAddressUtxos: getaddressutxos error: %s", rpcErr.Error())
 	}
 	var utxosReply []common.ZcashdRpcReplyGetaddressutxos
