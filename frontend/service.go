@@ -27,6 +27,7 @@ import (
 	"github.com/zcash/lightwalletd/common"
 	"github.com/zcash/lightwalletd/hash32"
 	"github.com/zcash/lightwalletd/parser"
+	"github.com/zcash/lightwalletd/pqaddress"
 	"github.com/zcash/lightwalletd/walletrpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -96,16 +97,37 @@ func NewDarksideStreamer(cache *common.BlockCache) (walletrpc.DarksideStreamerSe
 	return &DarksideStreamer{cache: cache}, nil
 }
 
-// Compiled once, since a request can check up to 10,000 addresses.
+// A t-address is "t" followed by 34 alphanumeric characters. Compiled once,
+// since a request can check up to 10,000 addresses.
 var taddrRegexp = regexp.MustCompile(`\At[a-zA-Z0-9]{34}\z`)
 
-// Test to make sure Address is a single t address, return a gRPC error
-func checkTaddress(taddr string) error {
-	if !taddrRegexp.MatchString(taddr) {
-		return status.Errorf(codes.InvalidArgument,
-			"checkTaddress: transparent address %s contains invalid characters", taddr)
+// checkAddress returns addr in the form to send to the node: a t-address
+// unchanged, or the canonical string of a post-quantum (PQ) address, which
+// is lowercase and has no metadata items. Package pqaddress defines PQ
+// addresses. Strings that name the same PQ key therefore become one string,
+// so callers that skip repeated addresses count each key once. A PQ address
+// must be valid on the served chain. checkAddress returns InvalidArgument for
+// an invalid address, and Unimplemented for a valid PQ address when the node
+// does not support PQ addresses.
+func checkAddress(addr string) (string, error) {
+	if taddrRegexp.MatchString(addr) {
+		return addr, nil
 	}
-	return nil
+	hrp, supported := common.PQSupport()
+	lock, err := pqaddress.Parse(addr, hrp)
+	if err != nil {
+		var wrong *pqaddress.WrongNetworkError
+		if errors.As(err, &wrong) {
+			return "", status.Errorf(codes.InvalidArgument, "checkAddress: %q: %s", addr, err)
+		}
+		return "", status.Errorf(codes.InvalidArgument,
+			"checkAddress: %q is not a t-address or a PQ address", addr)
+	}
+	if !supported {
+		return "", status.Errorf(codes.Unimplemented,
+			"checkAddress: %q: the node does not support PQ addresses", addr)
+	}
+	return pqaddress.Encode(hrp, lock), nil
 }
 
 // GetLatestBlock returns the height and hash of the best chain, according to zcashd.
@@ -144,7 +166,8 @@ const maxTaddrTxBlockSpan = 10_000_000
 // have the given transparent address (taddr) as either an input or output.
 func (s *lwdStreamer) GetTaddressTransactions(addressBlockFilter *walletrpc.TransparentAddressBlockFilter, resp walletrpc.CompactTxStreamer_GetTaddressTransactionsServer) error {
 	common.Log.Debugf("gRPC GetTaddressTransactions(%+v)\n", addressBlockFilter)
-	if err := checkTaddress(addressBlockFilter.Address); err != nil {
+	address, err := checkAddress(addressBlockFilter.Address)
+	if err != nil {
 		// This returns a gRPC-compatible error.
 		return err
 	}
@@ -185,7 +208,7 @@ func (s *lwdStreamer) GetTaddressTransactions(addressBlockFilter *walletrpc.Tran
 	}
 
 	request := &common.ZcashdRpcRequestGetaddresstxids{
-		Addresses: []string{addressBlockFilter.Address},
+		Addresses: []string{address},
 		Start:     start,
 		End:       end,
 	}
@@ -297,6 +320,8 @@ func pruneCompactBlockToNullifiers(cBlock *walletrpc.CompactBlock) {
 		tx.Outputs = nil
 		tx.Vin = nil
 		tx.Vout = nil
+		tx.PqVin = nil
+		tx.PqVout = nil
 	}
 	cBlock.ChainMetadata.SaplingCommitmentTreeSize = 0
 	cBlock.ChainMetadata.OrchardCommitmentTreeSize = 0
@@ -374,11 +399,11 @@ func (s *lwdStreamer) GetBlockRangeNullifiers(span *walletrpc.BlockRange, resp w
 		return status.Error(codes.InvalidArgument,
 			"GetBlockRangeNullifiers: must specify start and end heights")
 	}
-	// Remove requests for transparent elements (use GetBlockRange to get those);
-	// this function returns only nullifiers.
+	// Remove requests for transparent and PQ transparent elements (use
+	// GetBlockRange to get those); this function returns only nullifiers.
 	filtered := make([]walletrpc.PoolType, 0)
 	for _, poolType := range span.PoolTypes {
-		if poolType != walletrpc.PoolType_TRANSPARENT {
+		if poolType != walletrpc.PoolType_TRANSPARENT && poolType != walletrpc.PoolType_PQ_TRANSPARENT {
 			filtered = append(filtered, poolType)
 		}
 	}
@@ -708,11 +733,12 @@ func getTaddressBalanceZcashdRpc(ctx context.Context, addressList []string) (*wa
 	addresses := make([]string, 0)
 	seen := make(map[string]struct{})
 	for _, addr := range addressList {
+		addr, err := checkAddress(addr)
+		if err != nil {
+			return nil, err
+		}
 		if _, dup := seen[addr]; dup {
 			continue
-		}
-		if err := checkTaddress(addr); err != nil {
-			return nil, err
 		}
 		seen[addr] = struct{}{}
 		addresses = append(addresses, addr)
@@ -782,14 +808,15 @@ func (s *lwdStreamer) GetTaddressBalanceStream(addresses walletrpc.CompactTxStre
 		}
 		// Validate and bound each address as it arrives, rather than
 		// accumulating unbounded, unvalidated input (GHSA-x4m7-3gpp-xc36).
-		if err := checkTaddress(addr.Address); err != nil {
+		address, err := checkAddress(addr.Address)
+		if err != nil {
 			return err
 		}
 		if len(addressList) >= maxTaddrsPerRequest {
 			return status.Errorf(codes.ResourceExhausted,
 				"GetTaddressBalanceStream: too many addresses (limit %d)", maxTaddrsPerRequest)
 		}
-		addressList = append(addressList, addr.Address)
+		addressList = append(addressList, address)
 	}
 	balance, err := getTaddressBalanceZcashdRpc(addresses.Context(), addressList)
 	if err != nil {
@@ -1006,7 +1033,7 @@ func fetchMempoolTx(ctx context.Context, cachedMap map[string]*walletrpc.Compact
 			common.Log.WithField("txid", txidstr).Warn("GetMempoolTx: skipping transaction: ", err)
 			continue
 		}
-		newmempoolMap[txidstr] = tx.ToCompact( /* height */ 0)
+		newmempoolMap[txidstr] = tx.ToCompact( /* index */ 0)
 	}
 	return newmempoolList, newmempoolMap, nil
 }
@@ -1091,11 +1118,12 @@ func getAddressUtxos(ctx context.Context, arg *walletrpc.GetAddressUtxosArg, f f
 	addresses := make([]string, 0)
 	seen := make(map[string]struct{})
 	for _, a := range arg.Addresses {
+		a, err := checkAddress(a)
+		if err != nil {
+			return err
+		}
 		if _, dup := seen[a]; dup {
 			continue
-		}
-		if err := checkTaddress(a); err != nil {
-			return err
 		}
 		seen[a] = struct{}{}
 		addresses = append(addresses, a)
@@ -1145,20 +1173,26 @@ func getAddressUtxos(ctx context.Context, arg *walletrpc.GetAddressUtxosArg, f f
 			return status.Errorf(codes.Internal,
 				"getAddressUtxos: failed decode txid, error: %s", err.Error())
 		}
-		scriptBytes, err := hex.DecodeString(utxo.Script)
-		if err != nil {
-			return status.Errorf(codes.Internal,
-				"getAddressUtxos: failed decode utxo script, error: %s", err.Error())
-		}
 		// When expressed as bytes, a txid must be little-endian.
-		err = f(&walletrpc.GetAddressUtxosReply{
+		reply := &walletrpc.GetAddressUtxosReply{
 			Address:  utxo.Address,
 			Txid:     hash32.ToSlice(hash32.Reverse(txidBigEndian)),
 			Index:    int32(utxo.OutputIndex),
-			Script:   scriptBytes,
 			ValueZat: int64(utxo.Satoshis),
 			Height:   uint64(utxo.Height),
-		})
+		}
+		// A PQ coin has no script; its address holds its lock.
+		if _, lock, err := pqaddress.Decode(utxo.Address); err == nil {
+			reply.Pq = &walletrpc.PqOutputData{
+				Format:     uint32(lock.Format),
+				Scheme:     uint32(lock.Scheme),
+				Commitment: lock.Commitment[:],
+			}
+		} else if reply.Script, err = hex.DecodeString(utxo.Script); err != nil {
+			return status.Errorf(codes.Internal,
+				"getAddressUtxos: failed decode utxo script, error: %s", err.Error())
+		}
+		err = f(reply)
 		if err != nil {
 			return err
 		}
