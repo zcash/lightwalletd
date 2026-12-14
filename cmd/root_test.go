@@ -4,7 +4,25 @@
 package cmd
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/zcash/lightwalletd/common"
+	"github.com/zcash/lightwalletd/walletrpc"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 func TestFileExists(t *testing.T) {
@@ -18,5 +36,182 @@ func TestFileExists(t *testing.T) {
 	// The following file should exist, it's what's being tested
 	if !fileExists("root.go") {
 		t.Fatal("fileExists failed")
+	}
+}
+
+// startupHelperEnv makes the test binary run startServer instead of the
+// tests. It holds the JSON-encoded common.Options.
+const startupHelperEnv = "LIGHTWALLETD_STARTUP_HELPER_OPTIONS"
+
+func TestMain(m *testing.M) {
+	if raw := os.Getenv(startupHelperEnv); raw != "" {
+		var opts common.Options
+		if err := json.Unmarshal([]byte(raw), &opts); err != nil {
+			fmt.Fprintln(os.Stderr, "bad helper options:", err)
+			os.Exit(2)
+		}
+		if err := startServer(&opts); err != nil {
+			fmt.Fprintln(os.Stderr, "startServer:", err)
+		}
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
+// Genesis block hashes as getblockhash returns them. The Regtest hash is the
+// one zcashd, Zebra and Zakura share; the wallet pins the same constant.
+const (
+	regtestGenesis = "029f11d80ef9765602235e1bc9727e3eb6ba20839319f761fee920d63401e327"
+	testnetGenesis = "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38"
+)
+
+// startupNode is a JSON-RPC stub of a Zakura node on chain "test" with the
+// given genesis block. It accepts PQ addresses with the human-readable part
+// hrp only, and fails the block ingestor's requests.
+func startupNode(t *testing.T, genesis, hrp string) *httptest.Server {
+	t.Helper()
+	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		var result any
+		var rpcErr any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			rpcErr = map[string]any{"code": -32700, "message": err.Error()}
+		}
+		switch req.Method {
+		case "getinfo":
+			result = map[string]any{"version": 1, "build": "v1.0.0", "subversion": "/Zakura:1.0.0/"}
+		case "getblockchaininfo":
+			result = map[string]any{
+				"chain": "test", "blocks": 100,
+				"bestblockhash": strings.Repeat("00", 31) + "64",
+				"consensus":     map[string]any{"chaintip": "00000000", "nextblock": "00000000"},
+			}
+		case "getblockhash":
+			result = genesis
+		case "getaddressbalance":
+			var arg struct {
+				Addresses []string `json:"addresses"`
+			}
+			if len(req.Params) == 1 && json.Unmarshal(req.Params[0], &arg) == nil &&
+				len(arg.Addresses) == 1 && strings.HasPrefix(arg.Addresses[0], hrp+"1") {
+				result = map[string]any{"balance": 0, "received": 0}
+			} else {
+				rpcErr = map[string]any{"code": -5, "message": "Invalid address"}
+			}
+		case "z_gettreestate":
+			result = map[string]any{
+				"height": 100, "hash": strings.Repeat("00", 31) + "64", "time": 1,
+				"sapling": map[string]any{"commitments": map[string]any{"finalState": "000000"}},
+			}
+		default:
+			rpcErr = map[string]any{"code": -32601, "message": "Method not found"}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": result, "error": rpcErr, "id": 1})
+	}))
+	t.Cleanup(node.Close)
+	return node
+}
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().String()
+}
+
+// indexer-testing-24: the genesis block names the network. lightwalletd
+// started against a "test" node with the Regtest genesis block files its
+// cache under db/regtest, reports "regtest" from GetTreeState and
+// GetLatestTreeState, and serves turegtest addresses; against a Testnet node
+// it uses db/test and tutest.
+func TestStartupNamesNetworkByGenesis(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts lightwalletd in a child process")
+	}
+	probe := map[string]string{
+		"tutest":    "tutest199edqd0q0786fezs2gwwlq5f454jg9cvufydyragzvfppq4qvmtz8063vezrc23g6xmv76mrj85u3pwgwcju8arl",
+		"turegtest": "turegtest13eze2anze3pvcsz2ck90h5j9kglaymsea54vfq336zr7zzmfdwxk64k96hz7m5u5ya3ez4yryg07k86uqgrfkxgf",
+	}
+	for _, tc := range []struct {
+		name, genesis, hrp, otherHRP, network string
+	}{
+		{"regtest", regtestGenesis, "turegtest", "tutest", "regtest"},
+		{"testnet", testnetGenesis, "tutest", "turegtest", "test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := startupNode(t, tc.genesis, tc.hrp)
+			host, port, err := net.SplitHostPort(node.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			dataDir := t.TempDir()
+			grpcAddr := freeAddr(t)
+			opts, err := json.Marshal(common.Options{
+				GRPCBindAddr: grpcAddr, HTTPBindAddr: freeAddr(t), NoTLSVeryInsecure: true,
+				RPCUser: "user", RPCPassword: "password", RPCHost: host, RPCPort: port,
+				DataDir: dataDir, SyncFromHeight: -1, LogLevel: 2,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			child := exec.Command(os.Args[0], "-test.run=^$")
+			child.Env = append(os.Environ(), startupHelperEnv+"="+string(opts))
+			child.Stderr = os.Stderr
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = child.Process.Kill()
+				_ = child.Wait()
+			})
+
+			conn, err := grpc.NewClient(grpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			client := walletrpc.NewCompactTxStreamerClient(conn)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			for {
+				if _, err = client.GetLightdInfo(ctx, &walletrpc.Empty{}); err == nil || ctx.Err() != nil {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if err != nil {
+				t.Fatalf("lightwalletd did not start: %v", err)
+			}
+
+			for _, dir := range []string{"main", "test", "regtest"} {
+				_, err := os.Stat(filepath.Join(dataDir, "db", dir, "lengths"))
+				if exists := err == nil; exists != (dir == tc.network) {
+					t.Errorf("cache directory db/%s exists: %v", dir, exists)
+				}
+			}
+			tree, err := client.GetTreeState(ctx, &walletrpc.BlockID{Height: 100})
+			if err != nil || tree.Network != tc.network {
+				t.Errorf("GetTreeState: %v, %v; want network %q", tree, err, tc.network)
+			}
+			latest, err := client.GetLatestTreeState(ctx, &walletrpc.Empty{})
+			if err != nil || latest.Network != tc.network {
+				t.Errorf("GetLatestTreeState: %v, %v; want network %q", latest, err, tc.network)
+			}
+			// The cached prefix decides which PQ addresses lightwalletd serves.
+			if _, err := client.GetTaddressBalance(ctx, &walletrpc.AddressList{Addresses: []string{probe[tc.hrp]}}); err != nil {
+				t.Errorf("a %s address was refused: %v", tc.hrp, err)
+			}
+			_, err = client.GetTaddressBalance(ctx, &walletrpc.AddressList{Addresses: []string{probe[tc.otherHRP]}})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Errorf("a %s address got %v, want InvalidArgument", tc.otherHRP, err)
+			}
+		})
 	}
 }

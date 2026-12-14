@@ -18,6 +18,7 @@ import (
 	"github.com/btcsuite/btcd/btcjson"
 	"github.com/zcash/lightwalletd/hash32"
 	"github.com/zcash/lightwalletd/parser"
+	"github.com/zcash/lightwalletd/pqaddress"
 	"github.com/zcash/lightwalletd/walletrpc"
 )
 
@@ -180,6 +181,8 @@ func DarksideReset(sa int, bi, cn string, sst, sot, sit uint32) error {
 		subtrees:               make(map[walletrpc.ShieldedProtocol]darksideProtocolSubtreeRoots),
 	}
 	state.cache.Reset(sa)
+	// The darkside address mocks serve PQ coins like any other coins.
+	SetPQSupport(pqaddress.HRPForChain(cn), true)
 	return nil
 }
 
