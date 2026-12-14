@@ -23,6 +23,15 @@ import (
 // on-disk block cache so upgrades with new compact fields rebuild stale caches.
 const cacheFormatVersion = "2"
 
+// legacyCacheValidBelow maps a chain to the NU8 activation height, the first
+// height whose compact block can differ between cache format 1 and format 2
+// (format 2 adds the PQ transparent fields, which are empty before v7
+// transactions). Chains not listed are rebuilt from scratch.
+var legacyCacheValidBelow = map[string]int{
+	"main": 3685000,
+	"test": 4726000,
+}
+
 // BlockCache contains a consecutive set of recent compact blocks in marshalled form.
 type BlockCache struct {
 	lengthsName, blocksName string // pathnames
@@ -182,15 +191,20 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 	versionPath := DbVersionFileName(dbPath, chainName)
 	verBytes, verErr := os.ReadFile(versionPath)
 	versionMatches := verErr == nil && strings.TrimSpace(string(verBytes)) == cacheFormatVersion
+	// A cache with no version file was written by a build before format 2.
+	// Those builds stored the same bytes for every block below the first
+	// height that can carry PQ data, so keep that prefix and rewind to it
+	// instead of re-downloading the whole chain.
+	rewindTo := -1
 	if len(lengths) > 0 && !versionMatches {
-		Log.Warning("block cache format version mismatch, recreating the cache")
-		c.clearDbFiles()
-		c.nextBlock = startHeight
-		lengths = nil
-	}
-	if !versionMatches {
-		if err := os.WriteFile(versionPath, []byte(cacheFormatVersion+"\n"), 0644); err != nil {
-			Log.Fatal("write ", versionPath, " failed: ", err)
+		if h, ok := legacyCacheValidBelow[chainName]; ok && os.IsNotExist(verErr) && h > startHeight {
+			rewindTo = h
+			Log.Warning("block cache has no format version, keeping blocks below ", h)
+		} else {
+			Log.Warning("block cache format version mismatch, recreating the cache")
+			c.clearDbFiles()
+			c.nextBlock = startHeight
+			lengths = nil
 		}
 	}
 	// 4 bytes per lengths[] value (block length)
@@ -250,6 +264,18 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 			Log.Fatal("truncate blocks file failed: ", err)
 		}
 		c.Sync()
+	}
+	if rewindTo >= 0 && c.nextBlock > rewindTo {
+		Log.Warning("rewinding the block cache from ", c.nextBlock, " to ", rewindTo)
+		c.Reorg(rewindTo)
+	}
+	// Stamp the version only once the cache holds nothing in an older
+	// projection, so a crash before this point retries the upgrade.
+	if !versionMatches {
+		c.Sync()
+		if err := os.WriteFile(versionPath, []byte(cacheFormatVersion+"\n"), 0644); err != nil {
+			Log.Fatal("write ", versionPath, " failed: ", err)
+		}
 	}
 	Log.Info("Done reading ", c.nextBlock-c.firstBlock, " blocks from disk cache")
 
