@@ -384,3 +384,97 @@ func TestCachePreservesCurrentVersionAcrossRestart(t *testing.T) {
 		}
 	}
 }
+
+// writeLegacyCache writes count blocks starting at first in the on-disk
+// layout, without a version file, as a build before cache format 2 did.
+func writeLegacyCache(t *testing.T, dir, chain string, first, count int) {
+	t.Helper()
+	lengthsName, blocksName := DbFileNames(dir, chain)
+	if err := os.MkdirAll(filepath.Dir(lengthsName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var lengths, data []byte
+	for height := first; height < first+count; height++ {
+		blk := &walletrpc.CompactBlock{
+			Height:   uint64(height),
+			Hash:     bytes.Repeat([]byte{byte(height)}, 32),
+			PrevHash: bytes.Repeat([]byte{byte(height - 1)}, 32),
+			Header:   make([]byte, 80),
+		}
+		b, err := proto.Marshal(blk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lengths = binary.LittleEndian.AppendUint32(lengths, uint32(len(b)))
+		data = append(append(data, checksum(height, b)...), b...)
+	}
+	if err := os.WriteFile(lengthsName, lengths, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blocksName, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacyCacheKeepsBlocksBelowNU8(t *testing.T) {
+	defer resetGlobals()
+	for _, tc := range []struct {
+		name, chain    string
+		first, count   int
+		version        string // "" means no version file
+		wantNext       int
+		wantFirstBlock bool
+	}{
+		// Mainnet below NU8: nothing can be stale, keep every block.
+		{"mainnet below NU8", "main", 3684990, 10, "", 3685000, true},
+		// Testnet across NU8: keep the prefix, drop NU8 blocks onward.
+		{"testnet across NU8", "test", 4725990, 20, "", 4726000, true},
+		// Entirely at or above NU8: nothing to keep.
+		{"testnet above NU8", "test", 4726000, 5, "", 4726000, false},
+		// An unknown format is not a legacy cache: rebuild it.
+		{"unknown version", "main", 3684990, 10, "9", 0, false},
+		// No legacy height for this chain: rebuild it.
+		{"regtest", "regtest", 0, 10, "", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeLegacyCache(t, dir, tc.chain, tc.first, tc.count)
+			if tc.version != "" {
+				if err := os.WriteFile(DbVersionFileName(dir, tc.chain), []byte(tc.version+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := NewBlockCache(dir, tc.chain, tc.first, -1)
+			next := c.GetNextHeight()
+			kept := c.Get(tc.first) != nil
+			c.Close()
+			if tc.wantNext != 0 && next != tc.wantNext {
+				t.Fatalf("next height %d, want %d", next, tc.wantNext)
+			}
+			if kept != tc.wantFirstBlock {
+				t.Fatalf("first block kept = %v, want %v", kept, tc.wantFirstBlock)
+			}
+			v, err := os.ReadFile(DbVersionFileName(dir, tc.chain))
+			if err != nil || string(bytes.TrimSpace(v)) != cacheFormatVersion {
+				t.Fatalf("version file %q, %v", v, err)
+			}
+			// The files must be truncated on disk, not just in memory, so a
+			// restart neither rewinds again nor serves a dropped block.
+			lengthsName, _ := DbFileNames(dir, tc.chain)
+			fi, err := os.Stat(lengthsName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantNext != 0 {
+				if want := int64(4 * (tc.wantNext - tc.first)); fi.Size() != want {
+					t.Fatalf("lengths file %d bytes, want %d", fi.Size(), want)
+				}
+			}
+			re := NewBlockCache(dir, tc.chain, tc.first, -1)
+			defer re.Close()
+			if tc.wantNext != 0 && re.GetNextHeight() != tc.wantNext {
+				t.Fatalf("after restart next height %d, want %d", re.GetNextHeight(), tc.wantNext)
+			}
+		})
+	}
+}
