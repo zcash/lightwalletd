@@ -11,12 +11,17 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/zcash/lightwalletd/hash32"
 	"github.com/zcash/lightwalletd/walletrpc"
 	"google.golang.org/protobuf/proto"
 )
+
+// cacheFormatVersion identifies the compact block projection stored in the
+// on-disk block cache so upgrades with new compact fields rebuild stale caches.
+const cacheFormatVersion = "2"
 
 // BlockCache contains a consecutive set of recent compact blocks in marshalled form.
 type BlockCache struct {
@@ -169,9 +174,24 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 	if err != nil {
 		Log.Fatal("open ", c.lengthsName, " failed: ", err)
 	}
+	c.starts = []int64{0}
 	lengths, err := os.ReadFile(c.lengthsName)
 	if err != nil {
 		Log.Fatal("read ", c.lengthsName, " failed: ", err)
+	}
+	versionPath := DbVersionFileName(dbPath, chainName)
+	verBytes, verErr := os.ReadFile(versionPath)
+	versionMatches := verErr == nil && strings.TrimSpace(string(verBytes)) == cacheFormatVersion
+	if len(lengths) > 0 && !versionMatches {
+		Log.Warning("block cache format version mismatch, recreating the cache")
+		c.clearDbFiles()
+		c.nextBlock = startHeight
+		lengths = nil
+	}
+	if !versionMatches {
+		if err := os.WriteFile(versionPath, []byte(cacheFormatVersion+"\n"), 0644); err != nil {
+			Log.Fatal("write ", versionPath, " failed: ", err)
+		}
 	}
 	// 4 bytes per lengths[] value (block length)
 	if syncFromHeight >= 0 {
@@ -186,8 +206,6 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 
 	// The last entry in starts[] is where to write the next block.
 	var offset int64
-	c.starts = nil
-	c.starts = append(c.starts, 0)
 	nBlocks := len(lengths) / 4
 	Log.Info("Reading ", nBlocks, " blocks from the cache ...")
 	for i := 0; i < nBlocks; i++ {
@@ -234,6 +252,12 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 func DbFileNames(dbPath string, chainName string) (string, string) {
 	return filepath.Join(dbPath, chainName, "lengths"),
 		filepath.Join(dbPath, chainName, "blocks")
+}
+
+// DbVersionFileName returns the path to the format version file for chainName's
+// block cache.
+func DbVersionFileName(dbPath string, chainName string) string {
+	return filepath.Join(dbPath, chainName, "version")
 }
 
 // Add adds the given block to the cache at the given height, returning true

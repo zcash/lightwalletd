@@ -337,6 +337,15 @@ func startServer(opts *common.Options) error {
 					"deprecated zcashd); use --no-backend-check to connect anyway", subver)
 			}
 		}
+
+		// Learn whether the node accepts post-quantum (PQ) addresses, and
+		// keep checking, since the node may restart with another build.
+		if err := common.ProbePQSupport(context.Background(), chainName); err != nil {
+			common.Log.Warn("PQ address support probe failed, will retry: ", err)
+		}
+		pqHRP, pqSupported := common.PQSupport()
+		common.Log.Info("PQ address support ", pqSupported, ", prefix ", pqHRP)
+		go common.PQProbeLoop(chainName)
 	}
 
 	dbPath := filepath.Join(opts.DataDir, "db")
@@ -365,6 +374,7 @@ func startServer(opts *common.Options) error {
 		lengthsName, blocksName := common.DbFileNames(dbPath, chainName)
 		os.Remove(lengthsName)
 		os.Remove(blocksName)
+		os.Remove(common.DbVersionFileName(dbPath, chainName))
 	} else {
 		syncFromHeight := opts.SyncFromHeight
 		if opts.Redownload {

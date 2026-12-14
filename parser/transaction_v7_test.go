@@ -5,6 +5,7 @@ package parser
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -288,6 +289,9 @@ func TestZip248V7ReferenceVectors(t *testing.T) {
 				t.Errorf("pqOutputs: have %d, want %d", len(tx.pqOutputs), v.PqOutCount)
 			}
 			compact := tx.ToCompact(0)
+			if v.Coinbase && compact.Fee != 0 {
+				t.Errorf("coinbase compact fee: have %d, want 0", compact.Fee)
+			}
 			if len(compact.Vin) != v.TxInCount {
 				t.Errorf("vin: have %d, want %d", len(compact.Vin), v.TxInCount)
 			}
@@ -1248,10 +1252,14 @@ func TestZip248V7PQTransparentLists(t *testing.T) {
 		!bytes.Equal(mixed.pqOutputs[1].Commitment, v7SamplePQOut[1].Commitment) {
 		t.Fatalf("unexpected pqOutputs[1]: %+v", mixed.pqOutputs[1])
 	}
-	// Compact form omits PQ inputs and outputs; PQ inputs must never go into Vin.
+	// PQ inputs go only to PqVin (never Vin); PQ outputs are numbered n + j.
 	compact := mixed.ToCompact(1)
-	if len(compact.Vin) != 1 || len(compact.Vout) != 2 {
-		t.Fatalf("unexpected mixed compact transparent counts: vin=%d vout=%d", len(compact.Vin), len(compact.Vout))
+	if len(compact.Vin) != 1 || len(compact.Vout) != 2 || len(compact.PqVin) != 2 || len(compact.PqVout) != 2 {
+		t.Fatalf("unexpected mixed compact transparent counts: vin=%d vout=%d pqVin=%d pqVout=%d",
+			len(compact.Vin), len(compact.Vout), len(compact.PqVin), len(compact.PqVout))
+	}
+	if compact.PqVout[0].Index != 2 || compact.PqVout[1].Index != 3 {
+		t.Fatalf("unexpected mixed PqVout indices: %d, %d", compact.PqVout[0].Index, compact.PqVout[1].Index)
 	}
 
 	// PQ-only spend (tx_in_count == 0, pq_in_count > 0): lock_time MUST be present.
@@ -1265,8 +1273,10 @@ func TestZip248V7PQTransparentLists(t *testing.T) {
 	if len(pqSpend.pqInputs) != 2 || len(pqSpend.pqOutputs) != 2 {
 		t.Fatalf("unexpected PQ-only counts: pqIn=%d pqOut=%d", len(pqSpend.pqInputs), len(pqSpend.pqOutputs))
 	}
-	if c := pqSpend.ToCompact(1); len(c.Vin) != 0 || len(c.Vout) != 0 {
-		t.Fatalf("PQ-only tx should have empty legacy compact fields, got vin=%d vout=%d", len(c.Vin), len(c.Vout))
+	if c := pqSpend.ToCompact(1); len(c.Vin) != 0 || len(c.Vout) != 0 || len(c.PqVin) != 2 || len(c.PqVout) != 2 ||
+		c.PqVout[0].Index != 0 || c.PqVout[1].Index != 1 {
+		t.Fatalf("unexpected PQ-only compact fields: vin=%d vout=%d pqVin=%d pqVout=%d",
+			len(c.Vin), len(c.Vout), len(c.PqVin), len(c.PqVout))
 	}
 	// Dropping lock_time from a PQ-only spend must fail.
 	expectV7Error(t,
@@ -1327,16 +1337,190 @@ func TestZip248V7CompactBlockWithPQCoinbase(t *testing.T) {
 	if len(rest) != 0 {
 		t.Fatalf("expected 0 trailing bytes, got %d", len(rest))
 	}
+	if block.GetHeight() != int(v7SampleHeight) {
+		t.Fatalf("height %d, want %d", block.GetHeight(), v7SampleHeight)
+	}
 	cb := block.ToCompact()
 	if cb.Height != uint64(v7SampleHeight) || len(cb.Vtx) != 2 {
 		t.Fatalf("unexpected compact block: height=%d vtx=%d", cb.Height, len(cb.Vtx))
 	}
-	if len(cb.Vtx[0].Vin) != 0 || len(cb.Vtx[0].Vout) != 0 {
-		t.Fatalf("expected empty legacy compact fields on PQ coinbase, got vin=%d vout=%d",
-			len(cb.Vtx[0].Vin), len(cb.Vtx[0].Vout))
+	// The coinbase pays a PQ output at index 0 and spends nothing.
+	if c := cb.Vtx[0]; len(c.Vin) != 0 || len(c.PqVin) != 0 || len(c.PqVout) != 1 ||
+		c.PqVout[0].Index != 0 || c.PqVout[0].Value != 400 {
+		t.Errorf("coinbase compact tx %v", c)
 	}
-	if len(cb.Vtx[1].Vin) != 1 || len(cb.Vtx[1].Vout) != 2 {
-		t.Fatalf("expected only legacy fields on mixed tx, got vin=%d vout=%d",
-			len(cb.Vtx[1].Vin), len(cb.Vtx[1].Vout))
+	if c := cb.Vtx[1]; c.Index != 1 || len(c.Vin) != 1 || len(c.Vout) != 2 || len(c.PqVin) != 2 ||
+		len(c.PqVout) != 2 || c.PqVout[0].Index != 2 || c.PqVout[1].Index != 3 {
+		t.Errorf("PQ compact tx %v", c)
+	}
+}
+
+type v7PropertyCase struct {
+	name string
+	raw  []byte
+}
+
+// v7PropertyCorpus returns every committed v7 vector and every synthetic v7
+// sample of this file.
+func v7PropertyCorpus(t testing.TB) []v7PropertyCase {
+	t.Helper()
+	var out []v7PropertyCase
+	for _, v := range loadV7ReferenceVectors(t).Vectors {
+		raw, err := hex.DecodeString(v.Tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, v7PropertyCase{"vector " + v.Name, raw})
+	}
+	samples := v7SampleTransactions()
+	mixed := v7TransparentEffectsWithPQ(v7SampleIn, v7SampleOut, v7SamplePQIn, v7SamplePQOut, v7SampleLockTime)
+	pqSpend := v7TransparentEffectsWithPQ(nil, nil, v7SamplePQIn, v7SamplePQOut, v7SampleLockTime)
+	pqOutputs := v7TransparentEffectsWithPQ(nil, nil, nil, v7SamplePQOut, 0)
+	return append(out,
+		v7PropertyCase{"coinbase sample", samples[0]},
+		v7PropertyCase{"all-pools sample", samples[1]},
+		v7PropertyCase{"mixed legacy and PQ", buildV7Tx(v7TestBranchID,
+			[]v7TestDelta{{bundleTypeTransparent, 0, 100}, {bundleTypeFee, 0, -100}},
+			[]v7TestBundle{{bundleTypeTransparent, 0, mixed}},
+			[]v7TestBundle{{bundleTypeTransparent, 0, v7SampleAuth}})},
+		v7PropertyCase{"PQ-only spend", buildV7Tx(v7TestBranchID, nil,
+			[]v7TestBundle{{bundleTypeTransparent, 0, pqSpend}},
+			[]v7TestBundle{{bundleTypeTransparent, 0, v7SampleAuth}})},
+		v7PropertyCase{"PQ outputs only", buildV7Tx(v7TestBranchID, nil,
+			[]v7TestBundle{{bundleTypeTransparent, 0, pqOutputs}}, nil)},
+		v7PropertyCase{"PQ coinbase", buildV7Tx(v7TestBranchID,
+			[]v7TestDelta{{bundleTypeTransparent, 0, -400}, {bundleTypeCoinbase, 0, 400}},
+			[]v7TestBundle{
+				{bundleTypeTransparent, 0, v7TransparentEffectsWithPQ(nil, nil, nil, v7SamplePQOut[:1], 0)},
+				{bundleTypeCoinbase, 0, v7CoinbaseEffects(v7SampleHeight, v7SampleSubsidy, nil, nil, nil, nil)},
+			}, nil)},
+	)
+}
+
+// indexer-testing-10: pq_out_count and pq_in_count are CompactSize values
+// (P:251), read in their 1-byte form up to 252 and their 3-byte form from
+// 253; PQ output indices continue from the legacy outputs without a gap.
+func TestZip248V7PQCountCompactSizeBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		n    int
+		wire []byte // the hand-encoded CompactSize count
+	}{
+		{252, []byte{0xfc}},
+		{253, []byte{0xfd, 0xfd, 0x00}},
+		{254, []byte{0xfd, 0xfe, 0x00}},
+	} {
+		outs := make([]pqTxOut, tc.n)
+		for j := range outs {
+			outs[j] = pqTxOut{Value: uint64(1000 + j), Format: 0, Scheme: 1, Commitment: bytes.Repeat([]byte{byte(j)}, 32)}
+		}
+		payload := v7TransparentEffectsWithPQ(nil, v7SampleOut, nil, outs, 0)
+		// tx_in_count, tx_out_count, two legacy outputs of 10 and 11 bytes,
+		// pq_in_count, then pq_out_count.
+		const countAt = 1 + 1 + 10 + 11 + 1
+		if !bytes.Equal(payload[countAt:countAt+len(tc.wire)], tc.wire) {
+			t.Fatalf("%d outputs: count bytes %x, want %x", tc.n, payload[countAt:countAt+len(tc.wire)], tc.wire)
+		}
+		tx := parseV7Tx(t, buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, payload}}, nil))
+		c := tx.ToCompact(1)
+		if len(c.Vout) != 2 || len(c.PqVout) != tc.n {
+			t.Fatalf("%d outputs: vout %d, pqVout %d", tc.n, len(c.Vout), len(c.PqVout))
+		}
+		for j, o := range c.PqVout {
+			if o.Index != uint32(2+j) || o.Value != uint64(1000+j) || !bytes.Equal(o.Commitment, outs[j].Commitment) {
+				t.Fatalf("%d outputs: PqVout[%d] = index %d, value %d", tc.n, j, o.Index, o.Value)
+			}
+		}
+	}
+
+	ins := make([]txIn, 253)
+	for i := range ins {
+		ins[i] = txIn{PrevTxHash: fillHash32(byte(i)), PrevTxOutIndex: uint32(i)}
+	}
+	payload := v7TransparentEffectsWithPQ(nil, nil, ins, nil, v7SampleLockTime)
+	// tx_in_count, tx_out_count, then pq_in_count.
+	if !bytes.Equal(payload[2:5], []byte{0xfd, 0xfd, 0x00}) {
+		t.Fatalf("pq_in_count bytes %x, want fd fd 00", payload[2:5])
+	}
+	c := parseV7Tx(t, buildV7Tx(v7TestBranchID, nil,
+		[]v7TestBundle{{bundleTypeTransparent, 0, payload}},
+		[]v7TestBundle{{bundleTypeTransparent, 0, v7SampleAuth}})).ToCompact(1)
+	if len(c.Vin) != 0 || len(c.PqVin) != 253 {
+		t.Fatalf("vin %d, pqVin %d; want 0, 253", len(c.Vin), len(c.PqVin))
+	}
+	for i, in := range c.PqVin {
+		if !bytes.Equal(in.PrevoutTxid, hash32.ToSlice(ins[i].PrevTxHash)) || in.PrevoutIndex != uint32(i) {
+			t.Fatalf("PqVin[%d] = %x:%d", i, in.PrevoutTxid, in.PrevoutIndex)
+		}
+	}
+}
+
+// The version-group-id family: indexer-testing-12 and indexer-testing-13.
+
+// indexer-testing-12: the ZIP 248 version group ID is the first four bytes of
+// SHA-256("zip248"), read big-endian (zcash/zips#1519 proposes it). The wire
+// carries it little-endian.
+func TestZip248VersionGroupIDIsDerivedFromItsName(t *testing.T) {
+	sum := sha256.Sum256([]byte("zip248"))
+	derived := binary.BigEndian.Uint32(sum[:4])
+	if derived != 0x8787A320 {
+		t.Errorf("SHA-256(\"zip248\") starts 0x%08X, hand value 0x8787A320", derived)
+	}
+	if ZIP248_VERSION_GROUP_ID != derived {
+		t.Errorf("ZIP248_VERSION_GROUP_ID = 0x%08X, want 0x%08X", ZIP248_VERSION_GROUP_ID, derived)
+	}
+	header := []byte{0x07, 0x00, 0x00, 0x80, 0x20, 0xa3, 0x87, 0x87}
+	built := buildV7Tx(v7TestBranchID, nil, []v7TestBundle{{bundleTypeTransparent, 0, v7TransparentEffects(nil, v7SampleOut, 0)}}, nil)
+	if !bytes.Equal(built[:8], header) {
+		t.Errorf("v7 header bytes %x, want %x", built[:8], header)
+	}
+	parseV7Tx(t, built)
+	for _, c := range v7PropertyCorpus(t) {
+		if !bytes.Equal(c.raw[:8], header) {
+			t.Errorf("%s: header bytes %x, want %x", c.name, c.raw[:8], header)
+		}
+	}
+}
+
+// indexer-testing-13: one assigned group ID (D-10). The retired placeholder
+// 0xFFFFFFF7 is not it, so a transaction or block that carries it is rejected.
+func TestZip248RejectsPlaceholderVersionGroupID(t *testing.T) {
+	placeholder := []byte{0xf7, 0xff, 0xff, 0xff}
+	coinbase := buildV7Tx(v7TestBranchID,
+		[]v7TestDelta{{bundleTypeTransparent, 0, -400}, {bundleTypeCoinbase, 0, 400}},
+		[]v7TestBundle{
+			{bundleTypeTransparent, 0, v7TransparentEffectsWithPQ(nil, nil, nil, v7SamplePQOut[:1], 0)},
+			{bundleTypeCoinbase, 0, v7CoinbaseEffects(v7SampleHeight, v7SampleSubsidy, nil, nil, nil, nil)},
+		}, nil)
+	withPlaceholder := func(raw []byte) []byte {
+		out := append([]byte{}, raw...)
+		copy(out[4:8], placeholder)
+		return out
+	}
+	block := func(tx []byte) []byte { return append(append(minimalBlockHeader(), 0x01), tx...) }
+
+	// Paired controls: the assigned ID parses as a transaction and a block.
+	parseV7Tx(t, coinbase)
+	if _, err := NewBlock().ParseFromSlice(block(coinbase)); err != nil {
+		t.Fatalf("control block: %v", err)
+	}
+
+	for _, c := range v7PropertyCorpus(t) {
+		expectV7Error(t, withPlaceholder(c.raw), "unknown transaction format")
+	}
+	_, err := NewBlock().ParseFromSlice(block(withPlaceholder(coinbase)))
+	if err == nil || !strings.Contains(err.Error(), "unknown transaction format") {
+		t.Fatalf("block with group 0xFFFFFFF7: %v, want unknown transaction format", err)
+	}
+}
+
+// indexer-testing-16 (PQ-only spend): a PQ-only spend has no legacy input, and
+// its compact fee is still its negated fee delta.
+func TestZip248V7PQOnlySpendCompactFee(t *testing.T) {
+	pqSpend := buildV7Tx(0x42e13092,
+		[]v7TestDelta{{bundleTypeTransparent, 0, 2_500}, {bundleTypeFee, 0, -2_500}},
+		[]v7TestBundle{{bundleTypeTransparent, 0, v7TransparentEffectsWithPQ(nil, nil, v7SamplePQIn, v7SamplePQOut, v7SampleLockTime)}},
+		[]v7TestBundle{{bundleTypeTransparent, 0, v7SampleAuth}})
+	if got := parseV7Tx(t, pqSpend).ToCompact(1).Fee; got != 2_500 {
+		t.Errorf("PQ-only spend: compact Fee = %d, want 2500", got)
 	}
 }

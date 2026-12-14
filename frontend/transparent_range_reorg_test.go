@@ -14,12 +14,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/btcsuite/btcd/rpcclient"
 	"github.com/zcash/lightwalletd/common"
+	"github.com/zcash/lightwalletd/pqaddress"
 	"github.com/zcash/lightwalletd/walletrpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -49,8 +51,32 @@ type transparentRangeRPCStep struct {
 // HTTP adapter and gRPC service; it does not run a live reorg or wallet.
 // Tests remain sequential because common.RawRequest is a package global.
 func TestTransparentTransactionRangeChainChange(t *testing.T) {
+	const address = "t1234567890123456789012345678901234"
+	checkTransparentRangeChainChange(t, address, address)
+}
+
+// indexer-testing-21: equivalent address strings give equal behaviour. A PQ
+// address, its uppercase form and its form with an expiry item get the same
+// codes and streamed prefixes as the t-address, and the node sees the
+// canonical string.
+func TestTransparentTransactionRangeChainChangePQAddress(t *testing.T) {
+	common.SetPQSupport(pqaddress.HRPRegtest, true)
+	t.Cleanup(func() { common.SetPQSupport("", false) })
+	for name, address := range map[string]string{
+		"canonical":   pqAddrRegtest,
+		"uppercase":   strings.ToUpper(pqAddrRegtest),
+		"expiry item": pqAddrRegtestExpiry,
+	} {
+		t.Run(name, func(t *testing.T) {
+			checkTransparentRangeChainChange(t, address, pqAddrRegtest)
+		})
+	}
+}
+
+// checkTransparentRangeChainChange runs the chain-change table for the
+// address a client requests; forwarded is the address the node must see.
+func checkTransparentRangeChainChange(t *testing.T, requested, forwarded string) {
 	const (
-		address   = "t1234567890123456789012345678901234"
 		start     = uint64(419200)
 		end       = uint64(419210)
 		firstTxid = "1234000000000000000000000000000000000000000000000000000000000000"
@@ -78,6 +104,7 @@ func TestTransparentTransactionRangeChainChange(t *testing.T) {
 		omitEnd    bool
 		tip        uint64
 		txs        []transparentRangeBackendTx
+		skipIndex  bool
 		indexError bool
 		want       []transparentRangeBackendTx
 		wantCode   codes.Code
@@ -91,7 +118,9 @@ func TestTransparentTransactionRangeChainChange(t *testing.T) {
 		{name: "remined_below_start", start: start, end: end, txs: changed(int64(start-1), false), wantCode: codes.Aborted},
 		{name: "valid_prefix_then_side_chain", start: start, end: end, txs: prefixThen(-1, false), want: []transparentRangeBackendTx{first}, wantCode: codes.Aborted},
 		{name: "valid_prefix_then_missing_transaction", start: start, end: end, txs: prefixThen(0, true), want: []transparentRangeBackendTx{first}, wantCode: codes.NotFound},
-		{name: "reversed_range_preserves_backend_error", start: end, end: start, indexError: true, wantCode: codes.InvalidArgument},
+		{name: "reversed_range_rejected_before_backend", start: end, end: start, skipIndex: true, wantCode: codes.InvalidArgument},
+		{name: "omitted_end_below_start_rejected_before_index", start: end, omitEnd: true, tip: start, skipIndex: true, wantCode: codes.InvalidArgument},
+		{name: "backend_index_error_maps_to_invalid_argument", start: start, end: end, indexError: true, wantCode: codes.InvalidArgument},
 		{name: "zero_start_still_excludes_mempool", start: 0, end: 10, txs: changed(0, true), wantCode: codes.Aborted},
 		{name: "omitted_end_uses_concrete_tip", start: start, omitEnd: true, tip: end, txs: changed(int64(end), false), want: changed(int64(end), false), wantCode: codes.OK},
 		{name: "omitted_end_rejects_later_mined_height", start: start, omitEnd: true, tip: end, txs: changed(int64(end+1), false), wantCode: codes.Aborted},
@@ -111,12 +140,14 @@ func TestTransparentTransactionRangeChainChange(t *testing.T) {
 					for i, tx := range tc.txs {
 						ids[i] = tx.txid
 					}
-					indexStep := transparentRangeRPCStep{method: "getaddresstxids", result: ids}
-					if tc.indexError {
-						indexStep.result = nil
-						indexStep.rpcErr = map[string]any{"code": -8, "message": "start must be less than or equal to end"}
+					if !tc.skipIndex {
+						indexStep := transparentRangeRPCStep{method: "getaddresstxids", result: ids}
+						if tc.indexError {
+							indexStep.result = nil
+							indexStep.rpcErr = map[string]any{"code": -8, "message": "start must be less than or equal to end"}
+						}
+						steps = append(steps, indexStep)
 					}
-					steps = append(steps, indexStep)
 					for _, tx := range tc.txs {
 						txStep := transparentRangeRPCStep{method: "getrawtransaction", txid: tx.txid}
 						if tx.missing {
@@ -130,7 +161,7 @@ func TestTransparentTransactionRangeChainChange(t *testing.T) {
 						}
 						steps = append(steps, txStep)
 					}
-					verifyBackend := transparentRangeBackend(t, address, tc.start, concreteEnd, steps)
+					verifyBackend := transparentRangeBackend(t, forwarded, tc.start, concreteEnd, steps)
 					client := transparentRangeGRPCClient(t)
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
@@ -138,7 +169,7 @@ func TestTransparentTransactionRangeChainChange(t *testing.T) {
 					if !tc.omitEnd {
 						span.End = &walletrpc.BlockID{Height: tc.end}
 					}
-					filter := &walletrpc.TransparentAddressBlockFilter{Address: address, Range: span}
+					filter := &walletrpc.TransparentAddressBlockFilter{Address: requested, Range: span}
 					var stream interface {
 						Recv() (*walletrpc.RawTransaction, error)
 					}
