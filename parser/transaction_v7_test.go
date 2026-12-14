@@ -1413,9 +1413,9 @@ func v7PropertyCorpus(t testing.TB) []v7PropertyCase {
 	)
 }
 
-// indexer-testing-10: pq_out_count and pq_in_count are CompactSize values
-// (P:251), read in their 1-byte form up to 252 and their 3-byte form from
-// 253; PQ output indices continue from the legacy outputs without a gap.
+// pq_out_count and pq_in_count are CompactSize values, read in their 1-byte
+// form up to 252 and their 3-byte form from 253; PQ output indices continue
+// from the legacy outputs without a gap.
 func TestZip248V7PQCountCompactSizeBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		n    int
@@ -1470,11 +1470,8 @@ func TestZip248V7PQCountCompactSizeBoundary(t *testing.T) {
 	}
 }
 
-// The version-group-id family: indexer-testing-12 and indexer-testing-13.
-
-// indexer-testing-12: the ZIP 248 version group ID is the first four bytes of
-// SHA-256("zip248"), read big-endian (zcash/zips#1519 proposes it). The wire
-// carries it little-endian.
+// The ZIP 248 version group ID is the first four bytes of SHA-256("zip248"),
+// read big-endian. The wire carries it little-endian.
 func TestZip248VersionGroupIDIsDerivedFromItsName(t *testing.T) {
 	sum := sha256.Sum256([]byte("zip248"))
 	derived := binary.BigEndian.Uint32(sum[:4])
@@ -1497,8 +1494,8 @@ func TestZip248VersionGroupIDIsDerivedFromItsName(t *testing.T) {
 	}
 }
 
-// indexer-testing-13: one assigned group ID (D-10). The retired placeholder
-// 0xFFFFFFF7 is not it, so a transaction or block that carries it is rejected.
+// The retired placeholder version group ID 0xFFFFFFF7 is not accepted, so a
+// transaction or block that carries it is rejected.
 func TestZip248RejectsPlaceholderVersionGroupID(t *testing.T) {
 	placeholder := []byte{0xf7, 0xff, 0xff, 0xff}
 	coinbase := buildV7Tx(v7TestBranchID,
@@ -1529,8 +1526,8 @@ func TestZip248RejectsPlaceholderVersionGroupID(t *testing.T) {
 	}
 }
 
-// indexer-testing-16 (PQ-only spend): a PQ-only spend has no legacy input, and
-// its compact fee is still its negated fee delta.
+// A PQ-only spend has no legacy input, and its compact fee is still its
+// negated fee delta.
 func TestZip248V7PQOnlySpendCompactFee(t *testing.T) {
 	pqSpend := buildV7Tx(0x42e13092,
 		[]v7TestDelta{{bundleTypeTransparent, 0, 2_500}, {bundleTypeFee, 0, -2_500}},

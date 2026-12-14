@@ -2192,9 +2192,9 @@ func (c *collectedBlockRange) Send(b *walletrpc.CompactBlock) error {
 	return nil
 }
 
-// indexer-testing-22: one block has one hash. The node reports the tip in
-// display order (byte-reversed), and every RPC returns the 32 bytes of
-// SHA-256d(header) in protocol order.
+// One block has one hash. The node reports the tip in display order
+// (byte-reversed), and every RPC returns the 32 bytes of SHA-256d(header) in
+// protocol order.
 func TestTipHashIsTheSameInEveryRPC(t *testing.T) {
 	testT = t
 	defer resetGlobals()

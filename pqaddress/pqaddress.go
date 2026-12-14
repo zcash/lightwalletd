@@ -16,7 +16,7 @@
 //
 // Several strings can name one lock. Encode returns the canonical one:
 // lowercase and without metadata items. This matches the lookup rule of
-// Zakura's address RPCs; see the plan "Using UA R2 Address" (pqt-ua).
+// Zakura's address RPCs.
 package pqaddress
 
 import (

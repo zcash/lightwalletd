@@ -80,7 +80,9 @@ func TestProbePQSupport(t *testing.T) {
 	}
 }
 
-// A transport error is not an answer, so the cached support stays.
+// A transport error or a transient JSON-RPC error (other than -5 invalid
+// address or -32601 method not found) is not an answer, so the cached support
+// stays.
 func TestProbePQSupportKeepsCacheOnTransportError(t *testing.T) {
 	testT = t
 	defer resetGlobals()
@@ -93,6 +95,44 @@ func TestProbePQSupportKeepsCacheOnTransportError(t *testing.T) {
 	}
 	if hrp, supported := PQSupport(); hrp != pqaddress.HRPMainnet || !supported {
 		t.Errorf("PQSupport() = %q, %v after a transport error", hrp, supported)
+	}
+}
+
+func TestProbePQSupportKeepsCacheOnTransientRPCError(t *testing.T) {
+	testT = t
+	defer resetGlobals()
+	for _, code := range []btcjson.RPCErrorCode{
+		btcjson.ErrRPCMisc,          // -1 (Zebra state errors)
+		btcjson.ErrRPCInWarmup,      // -28
+		btcjson.ErrRPCInternal.Code, // -32603
+	} {
+		SetPQSupport(pqaddress.HRPMainnet, true)
+		RawRequest = func(ctx context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
+			return nil, &btcjson.RPCError{Code: code, Message: "transient node error"}
+		}
+		if err := ProbePQSupport(context.Background(), "main"); err == nil {
+			t.Fatalf("code %d: ProbePQSupport hid a transient RPC error", code)
+		}
+		if hrp, supported := PQSupport(); hrp != pqaddress.HRPMainnet || !supported {
+			t.Errorf("code %d: PQSupport() = %q, %v, want %q, true", code, hrp, supported, pqaddress.HRPMainnet)
+		}
+	}
+}
+
+// If the first probe at startup fails, the served chain's HRP must still be
+// recorded so mainnet does not fall back to the testnet default prefix.
+func TestProbePQSupportSetsPrefixBeforeFailedStartupProbe(t *testing.T) {
+	testT = t
+	defer resetGlobals()
+	SetPQSupport("", false)
+	RawRequest = func(ctx context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
+		return nil, &btcjson.RPCError{Code: btcjson.ErrRPCMisc, Message: "state unavailable"}
+	}
+	if err := ProbePQSupport(context.Background(), "main"); err == nil {
+		t.Fatal("ProbePQSupport hid a startup RPC error")
+	}
+	if hrp, supported := PQSupport(); hrp != pqaddress.HRPMainnet || supported {
+		t.Errorf("PQSupport() = %q, %v after failed mainnet startup probe, want %q, false", hrp, supported, pqaddress.HRPMainnet)
 	}
 }
 
@@ -131,8 +171,7 @@ func sharedProbeAddresses(t *testing.T) map[string]string {
 	return v.Probe
 }
 
-// indexer-testing-25: with exact chain names (zcashlabs/lightwalletd#2), the
-// probe asks one prefix per chain: the chain's own.
+// With exact chain names, the probe asks one prefix per chain: the chain's own.
 func TestProbePQSupportAsksOnePrefixPerChain(t *testing.T) {
 	testT = t
 	defer resetGlobals()
@@ -151,9 +190,9 @@ func TestProbePQSupportAsksOnePrefixPerChain(t *testing.T) {
 	}
 }
 
-// indexer-testing-26: a node that lacks PQ support and a node that rejected
-// the probe address give different reasons, so the log keeps the JSON-RPC
-// error code and message of the probe.
+// A node that lacks PQ support and a node that rejected the probe address give
+// different reasons, so the log keeps the JSON-RPC error code and message of
+// the probe.
 func TestProbePQSupportLogsTheNodesAnswer(t *testing.T) {
 	testT = t
 	defer resetGlobals()

@@ -12,8 +12,8 @@ import (
 func TestString_read(t *testing.T) {
 }
 
-// indexer-testing-23: the descriptors carry the field numbers the wallet
-// reads. lightwallet-protocol v0.7.0-pq.1 defines LightdInfo fields 19 and 20,
+// The descriptors carry the field numbers the wallet reads.
+// lightwallet-protocol defines LightdInfo fields 19 and 20,
 // GetAddressUtxosReply field 7, PqOutputData fields 1 to 3, the compact PQ
 // fields, and PoolType.PQ_TRANSPARENT.
 func TestPQWireFieldNumbers(t *testing.T) {

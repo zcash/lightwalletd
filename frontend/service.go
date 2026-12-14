@@ -252,7 +252,8 @@ func (s *lwdStreamer) GetTaddressTransactions(addressBlockFilter *walletrpc.Tran
 	// request field carries `json:",omitempty"`, so End=0 is dropped from the
 	// request entirely and zcashd falls back to the open-ended scan this is
 	// meant to prevent.
-	if addressBlockFilter.Range.End != nil && addressBlockFilter.Range.End.Height > 0 {
+	endSpecified := addressBlockFilter.Range.End != nil && addressBlockFilter.Range.End.Height > 0
+	if endSpecified {
 		end = addressBlockFilter.Range.End.Height
 	} else {
 		info, err := common.GetBlockChainInfo()
@@ -263,6 +264,9 @@ func (s *lwdStreamer) GetTaddressTransactions(addressBlockFilter *walletrpc.Tran
 		end = uint64(info.Blocks)
 	}
 	if start > end {
+		if !endSpecified {
+			return nil
+		}
 		return status.Errorf(codes.InvalidArgument,
 			"GetTaddressTransactions: start height %d exceeds end height %d",
 			start, end)
@@ -795,7 +799,7 @@ func (s *lwdStreamer) SendTransaction(ctx context.Context, rawtx *walletrpc.RawT
 	// "hex"             (string) The transaction hash in hex
 
 	// Verify rawtx
-	if rawtx == nil || len(rawtx.Data) == 0 {
+	if rawtx == nil || rawtx.Data == nil {
 		return nil, status.Error(codes.InvalidArgument, "bad transaction data")
 	}
 	// Reject an oversized transaction before expanding it: the bytes below are
@@ -829,34 +833,22 @@ func (s *lwdStreamer) SendTransaction(ctx context.Context, rawtx *walletrpc.RawT
 
 	// For some reason, the error responses are not JSON
 	if rpcErr != nil {
-		if errors.Is(rpcErr, context.Canceled) || errors.Is(rpcErr, context.DeadlineExceeded) {
-			return nil, status.FromContextError(rpcErr).Err()
+		errParts := strings.SplitN(rpcErr.Error(), ":", 2)
+		if len(errParts) < 2 {
+			return nil, status.Errorf(codes.Unknown,
+				"sendTransaction couldn't parse sendrawtransaction error code, error: %s", rpcErr.Error())
 		}
-		var jsonRPCErr *btcjson.RPCError
-		if errors.As(rpcErr, &jsonRPCErr) {
-			errCode = int64(jsonRPCErr.Code)
-			errMsg = jsonRPCErr.Message
-		} else if errParts := strings.SplitN(rpcErr.Error(), ":", 2); len(errParts) == 2 {
-			parsedCode, parseErr := strconv.ParseInt(strings.TrimSpace(errParts[0]), 10, 32)
-			if parseErr != nil {
-				return nil, status.Errorf(codes.Unavailable,
-					"SendTransaction: backend unavailable: %v", rpcErr)
-			}
-			errCode = parsedCode
-			errMsg = strings.TrimSpace(errParts[1])
-		} else {
-			return nil, status.Errorf(codes.Unavailable,
-				"SendTransaction: backend unavailable: %v", rpcErr)
+		errMsg = strings.TrimSpace(errParts[1])
+		errCode, err = strconv.ParseInt(errParts[0], 10, 32)
+		if err != nil {
+			// This should never happen. We can't panic here, but it's that class of error.
+			// This is why we need integration testing to work better than regtest currently does. TODO.
+			return nil, status.Errorf(codes.Unknown,
+				"sendTransaction couldn't parse error code, error: %s", err.Error())
 		}
 	} else {
-		// Unquote JSON string txid from sendrawtransaction while tolerating raw
-		// string stubs used by legacy unit tests.
-		var txid string
-		if json.Unmarshal(result, &txid) == nil {
-			errMsg = txid
-		} else {
-			errMsg = string(result)
-		}
+		// Return the transaction ID (txid) as hex string.
+		errMsg = string(result)
 	}
 
 	// TODO these are called Error but they aren't at the moment.
@@ -980,7 +972,7 @@ func (s *lwdStreamer) GetTaddressBalanceStream(addresses walletrpc.CompactTxStre
 		// than accumulating unbounded, unvalidated input (GHSA-x4m7-3gpp-xc36).
 		// Defer PQ capability enforcement to getTaddressBalanceZcashdRpc so
 		// malformed or wrong-network addresses always fail with InvalidArgument
-		// before Unimplemented (cap-7).
+		// before Unimplemented.
 		address, _, _, err := parseAddress(addr.Address)
 		if err != nil {
 			return err

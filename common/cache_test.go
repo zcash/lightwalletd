@@ -238,12 +238,11 @@ func pqCoinbaseBlock(height uint32, pqOutputs int) []byte {
 	return append(append(header, 0x01), tx...)
 }
 
-// indexer-testing-20: the cache is transparent, so Get(h) must equal the
-// running build's projection of the node's block h. A cache that an older
-// build wrote holds compact blocks without PqVout (the build of
-// zcash/lightwalletd#648 used the same file layout and no PQ fields); the
-// current build must derive the PQ outputs again or refetch, never serve
-// the stale entry.
+// The cache is transparent, so Get(h) must equal the running build's
+// projection of the node's block h. A cache that an older build wrote holds
+// compact blocks without PqVout (the build of zcash/lightwalletd#648 used the
+// same file layout and no PQ fields); the current build must derive the PQ
+// outputs again or refetch, never serve the stale entry.
 func TestCacheDoesNotServeAnOlderProjection(t *testing.T) {
 	defer resetGlobals()
 	const chain = "regtest"

@@ -126,11 +126,10 @@ func freeAddr(t *testing.T) string {
 	return l.Addr().String()
 }
 
-// indexer-testing-24: the genesis block names the network. lightwalletd
-// started against a "test" node with the Regtest genesis block files its
-// cache under db/regtest, reports "regtest" from GetTreeState and
-// GetLatestTreeState, and serves turegtest addresses; against a Testnet node
-// it uses db/test and tutest.
+// The genesis block names the network. lightwalletd started against a "test"
+// node with the Regtest genesis block files its cache under db/regtest,
+// reports "regtest" from GetTreeState and GetLatestTreeState, and serves
+// turegtest addresses; against a Testnet node it uses db/test and tutest.
 func TestStartupNamesNetworkByGenesis(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts lightwalletd in a child process")

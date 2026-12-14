@@ -81,11 +81,19 @@ func pqProbeHRPs(chain string) []string {
 // ProbePQSupport asks the node whether it accepts PQ addresses, and caches
 // the answer. It calls getaddressbalance with the PQ address of an all-zero
 // commitment under each HRP that chain allows. The first HRP that the node
-// accepts is the served chain's HRP. If the node answers every probe with a
-// JSON-RPC error, it does not support PQ addresses. Any other error leaves
-// the cached answer unchanged and is returned.
+// accepts is the served chain's HRP. Only JSON-RPC invalid-address (-5) and
+// method-not-found (-32601) errors mean the node does not support PQ
+// addresses; any other error leaves the cached support answer unchanged and
+// is returned. If no HRP has been recorded yet, the chain's HRP is recorded
+// before probing so a failed startup probe still uses the served chain's
+// prefix.
 func ProbePQSupport(ctx context.Context, chain string) error {
 	hrps := pqProbeHRPs(chain)
+	pqSupport.Lock()
+	if pqSupport.hrp == "" {
+		pqSupport.hrp = hrps[0]
+	}
+	pqSupport.Unlock()
 	for _, hrp := range hrps {
 		addr := pqaddress.Encode(hrp, pqaddress.Lock{Format: 0, Scheme: 1})
 		param, err := json.Marshal(ZcashdRpcRequestGetaddressbalance{Addresses: []string{addr}})
@@ -98,7 +106,7 @@ func ProbePQSupport(ctx context.Context, chain string) error {
 			return nil
 		}
 		var rpcErr *btcjson.RPCError
-		if !errors.As(err, &rpcErr) {
+		if !errors.As(err, &rpcErr) || (rpcErr.Code != btcjson.ErrRPCInvalidAddressOrKey && rpcErr.Code != btcjson.ErrRPCMethodNotFound.Code) {
 			return err
 		}
 		if Log != nil {

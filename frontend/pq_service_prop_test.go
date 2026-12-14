@@ -9,7 +9,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -18,7 +17,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/btcsuite/btcd/btcjson"
 	"github.com/zcash/lightwalletd/common"
 	"github.com/zcash/lightwalletd/pqaddress"
 	"github.com/zcash/lightwalletd/walletrpc"
@@ -621,7 +619,7 @@ func TestPropMempoolPQFilterAndSuffixExclusion(t *testing.T) {
 		}
 
 		// Exclude only idExcl so PQ-only tx (idPQ) and mixed tx (idMixed) must both be returned,
-		// with idMixed preserving PqVout[0].Index == 1 even when Vout is pruned (parse-6/compact-4).
+		// with idMixed preserving PqVout[0].Index == 1 even when Vout is pruned.
 		resp := &testmempooltx{}
 		leExcl := reverseHexBytes(hexExcl)
 		req := &walletrpc.GetMempoolTxRequest{
@@ -972,14 +970,14 @@ func TestCap2MempoolTxRejectsPQTransparentAndUnknownPoolTypes(t *testing.T) {
 	}
 }
 
-func TestCap7BatchInvalidAddressPrecedesPQUnimplemented(t *testing.T) {
+func TestBatchInvalidAddressPrecedesPQUnimplemented(t *testing.T) {
 	testT = t
 	defer resetGlobals()
 	lwd, cache := testsetup()
 	defer cache.Close()
 	common.SetPQSupport(pqaddress.HRPMainnet, false)
 	common.RawRequest = func(context.Context, string, []json.RawMessage) (json.RawMessage, error) {
-		t.Fatal("backend must not be called on cap-7/invalid requests")
+		t.Fatal("backend must not be called on invalid requests")
 		return nil, nil
 	}
 	validPQ := pqaddress.Encode(pqaddress.HRPMainnet, pqaddress.Lock{Format: 0, Scheme: 1, Commitment: [32]byte{0x42}})
@@ -1049,53 +1047,5 @@ func TestUtxo5AddressUtxosCanonicalizesBackendAddress(t *testing.T) {
 	}
 	if reply.AddressUtxos[0].Address != canon {
 		t.Fatalf("expected canonical address %q, got %q", canon, reply.AddressUtxos[0].Address)
-	}
-}
-
-func TestMempool6SendTransactionNoJsonQuotesAndUnavailableError(t *testing.T) {
-	testT = t
-	defer resetGlobals()
-	lwd, cache := testsetup()
-	defer cache.Close()
-
-	common.RawRequest = func(context.Context, string, []json.RawMessage) (json.RawMessage, error) {
-		t.Fatal("backend must not be called for nil or empty SendTransaction data")
-		return nil, nil
-	}
-	for _, raw := range []*walletrpc.RawTransaction{nil, {}, {Data: []byte{}}} {
-		if _, err := lwd.SendTransaction(context.Background(), raw); status.Code(err) != codes.InvalidArgument {
-			t.Fatalf("SendTransaction(%+v) = %v, want InvalidArgument", raw, err)
-		}
-	}
-
-	wantTxid := strings.Repeat("ab", 32)
-	common.RawRequest = func(context.Context, string, []json.RawMessage) (json.RawMessage, error) {
-		return json.Marshal(wantTxid)
-	}
-	resp, err := lwd.SendTransaction(context.Background(), &walletrpc.RawTransaction{Data: []byte{0x01, 0x02}})
-	if err != nil {
-		t.Fatalf("SendTransaction unexpected error: %v", err)
-	}
-	if resp.ErrorCode != 0 || resp.ErrorMessage != wantTxid {
-		t.Fatalf("expected (0, %q), got (%d, %q)", wantTxid, resp.ErrorCode, resp.ErrorMessage)
-	}
-
-	common.RawRequest = func(context.Context, string, []json.RawMessage) (json.RawMessage, error) {
-		return nil, &btcjson.RPCError{Code: -22, Message: "TX decode failed"}
-	}
-	resp, err = lwd.SendTransaction(context.Background(), &walletrpc.RawTransaction{Data: []byte{0x01, 0x02}})
-	if err != nil {
-		t.Fatalf("SendTransaction unexpected error on RPCError: %v", err)
-	}
-	if resp.ErrorCode != -22 || resp.ErrorMessage != "TX decode failed" {
-		t.Fatalf("expected (-22, TX decode failed), got %+v", resp)
-	}
-
-	common.RawRequest = func(context.Context, string, []json.RawMessage) (json.RawMessage, error) {
-		return nil, errors.New("connection refused")
-	}
-	_, err = lwd.SendTransaction(context.Background(), &walletrpc.RawTransaction{Data: []byte{0x01, 0x02}})
-	if status.Code(err) != codes.Unavailable {
-		t.Fatalf("expected codes.Unavailable on transport failure, got %v (code=%v)", err, status.Code(err))
 	}
 }

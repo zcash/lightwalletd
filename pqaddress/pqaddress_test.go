@@ -446,9 +446,9 @@ func sharedCanonical(t *testing.T, v lookupVectors, name string) map[string]stri
 	return out
 }
 
-// indexer-testing-1: the Bech32m checksum (BIP 350) detects every
-// substitution of one character in a string shorter than 1,023 characters,
-// so each substituted canonical address must fail with ErrInvalid.
+// The Bech32m checksum (BIP 350) detects every substitution of one character
+// in a string shorter than 1,023 characters, so each substituted canonical
+// address must fail with ErrInvalid.
 func TestDecodeRejectsEverySingleSubstitution(t *testing.T) {
 	tried := 0
 	for hrp, s := range sharedCanonical(t, loadLookupVectors(t), "pq_only") {
@@ -480,9 +480,8 @@ func TestDecodeRejectsEverySingleSubstitution(t *testing.T) {
 	}
 }
 
-// indexer-testing-5: testdata/SHA256SUMS names the Common commit the lookup
-// vectors come from and pins the file's SHA-256. A resync from Common updates
-// both lines.
+// testdata/SHA256SUMS names the Common commit the lookup vectors come from and
+// pins the file's SHA-256. A resync from Common updates both lines.
 func TestLookupVectorsMatchPinnedCommonFile(t *testing.T) {
 	const (
 		vectorFile = "pq_ua_lookup_vectors.json"

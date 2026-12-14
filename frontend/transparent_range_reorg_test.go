@@ -55,10 +55,9 @@ func TestTransparentTransactionRangeChainChange(t *testing.T) {
 	checkTransparentRangeChainChange(t, address, address)
 }
 
-// indexer-testing-21: equivalent address strings give equal behaviour. A PQ
-// address, its uppercase form and its form with an expiry item get the same
-// codes and streamed prefixes as the t-address, and the node sees the
-// canonical string.
+// Equivalent address strings give equal behaviour. A PQ address, its uppercase
+// form and its form with an expiry item get the same codes and streamed
+// prefixes as the t-address, and the node sees the canonical string.
 func TestTransparentTransactionRangeChainChangePQAddress(t *testing.T) {
 	common.SetPQSupport(pqaddress.HRPRegtest, true)
 	t.Cleanup(func() { common.SetPQSupport("", false) })
@@ -119,7 +118,7 @@ func checkTransparentRangeChainChange(t *testing.T, requested, forwarded string)
 		{name: "valid_prefix_then_side_chain", start: start, end: end, txs: prefixThen(-1, false), want: []transparentRangeBackendTx{first}, wantCode: codes.Aborted},
 		{name: "valid_prefix_then_missing_transaction", start: start, end: end, txs: prefixThen(0, true), want: []transparentRangeBackendTx{first}, wantCode: codes.NotFound},
 		{name: "reversed_range_rejected_before_backend", start: end, end: start, skipIndex: true, wantCode: codes.InvalidArgument},
-		{name: "omitted_end_below_start_rejected_before_index", start: end, omitEnd: true, tip: start, skipIndex: true, wantCode: codes.InvalidArgument},
+		{name: "omitted_end_below_start_returns_empty_before_index", start: end, omitEnd: true, tip: start, skipIndex: true, wantCode: codes.OK},
 		{name: "backend_index_error_maps_to_invalid_argument", start: start, end: end, indexError: true, wantCode: codes.InvalidArgument},
 		{name: "zero_start_still_excludes_mempool", start: 0, end: 10, txs: changed(0, true), wantCode: codes.Aborted},
 		{name: "omitted_end_uses_concrete_tip", start: start, omitEnd: true, tip: end, txs: changed(int64(end), false), want: changed(int64(end), false), wantCode: codes.OK},

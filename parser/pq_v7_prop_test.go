@@ -374,7 +374,7 @@ func TestPropV7PQParsingAndOutpointIndex(t *testing.T) {
 		}
 	}
 
-	// Verify Block.ParseFromSlice retains PQ-only transactions alongside coinbase (`compact-5`).
+	// Verify Block.ParseFromSlice retains PQ-only transactions alongside coinbase.
 	cbRaw := buildV7Tx(
 		v7TestBranchID,
 		[]v7TestDelta{{bundleTypeTransparent, 0, -400}, {bundleTypeCoinbase, 0, 400}},
@@ -414,10 +414,10 @@ func TestPropV7PQMalformedMutationsRejected(t *testing.T) {
 		g := genGeneratedV7Case(rng, true)
 		valid := buildV7Tx(g.branchID, g.deltas, g.effects, g.auths)
 
-		// Mutation 0: clear fOverwintered bit or corrupt version group ID.
+		// Mutation 0: unknown overwintered version or corrupted version group ID.
 		badHdr := append([]byte(nil), valid...)
 		if iter%2 == 0 {
-			binary.LittleEndian.PutUint32(badHdr[0:4], ZIP248_TX_VERSION)
+			binary.LittleEndian.PutUint32(badHdr[0:4], (1<<31)|(ZIP248_TX_VERSION+1))
 		} else {
 			binary.LittleEndian.PutUint32(badHdr[4:8], ZIP248_VERSION_GROUP_ID^uint32(iter+1))
 		}

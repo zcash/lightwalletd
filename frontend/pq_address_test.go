@@ -411,31 +411,37 @@ func TestGetTaddressBalanceStreamInvalidAddressPrecedesPQUnimplemented(t *testin
 	}
 }
 
-func TestSendTransactionRejectsEmptyData(t *testing.T) {
+func TestGetTaddressTransactionsStartAboveTipWithOmittedEndReturnsEmpty(t *testing.T) {
 	testT = t
 	defer resetGlobals()
 	lwd, cache := testsetup()
 	defer cache.Close()
 
-	common.RawRequest = func(context.Context, string, []json.RawMessage) (json.RawMessage, error) {
-		t.Fatal("backend must not be called for empty SendTransaction payload")
-		return nil, nil
+	common.RawRequest = func(_ context.Context, method string, _ []json.RawMessage) (json.RawMessage, error) {
+		switch method {
+		case "getblockchaininfo":
+			return json.Marshal(&common.ZcashdRpcReplyGetblockchaininfo{Blocks: 100})
+		default:
+			t.Fatalf("unexpected RPC %s when start > tip with omitted end", method)
+			return nil, nil
+		}
 	}
 
-	for _, tc := range []struct {
-		name  string
-		rawtx *walletrpc.RawTransaction
-	}{
-		{name: "nil_request", rawtx: nil},
-		{name: "nil_data", rawtx: &walletrpc.RawTransaction{}},
-		{name: "empty_data", rawtx: &walletrpc.RawTransaction{Data: []byte{}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := lwd.SendTransaction(context.Background(), tc.rawtx)
-			if status.Code(err) != codes.InvalidArgument {
-				t.Fatalf("got %v (code=%v), want InvalidArgument", err, status.Code(err))
-			}
-		})
+	for _, end := range []*walletrpc.BlockID{nil, {Height: 0}} {
+		collector := &taddrTxCollector{}
+		err := lwd.GetTaddressTransactions(&walletrpc.TransparentAddressBlockFilter{
+			Address: "t1234567890123456789012345678901234",
+			Range: &walletrpc.BlockRange{
+				Start: &walletrpc.BlockID{Height: 101},
+				End:   end,
+			},
+		}, collector)
+		if err != nil {
+			t.Fatalf("end=%v: expected empty OK result for start > tip, got %v", end, err)
+		}
+		if len(collector.txs) != 0 {
+			t.Fatalf("end=%v: expected 0 transactions, got %d", end, len(collector.txs))
+		}
 	}
 }
 

@@ -183,7 +183,7 @@ func TestPropPQAddressRoundTripAndCanonicalization(t *testing.T) {
 		for i := range commitment {
 			commitment[i] = byte(rng.Intn(256))
 		}
-		// Typecode 0x04 carries format 0 with any 1-byte scheme (`addr-5`).
+		// Typecode 0x04 carries format 0 with any 1-byte scheme.
 		scheme := byte(1)
 		if rng.Intn(5) == 0 {
 			scheme = byte(rng.Intn(256))
