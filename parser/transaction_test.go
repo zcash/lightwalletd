@@ -435,3 +435,45 @@ func TestParseOrchardActionShapeBundleNamesItsPool(t *testing.T) {
 		})
 	}
 }
+
+func TestToCompactCoinbaseVsNonCoinbase(t *testing.T) {
+	// Pre-v7 coinbase: single transparent input with null prevout (32 zero bytes, index 0xFFFFFFFF).
+	var coinbaseRaw bytes.Buffer
+	coinbaseRaw.Write([]byte{0x01, 0x00, 0x00, 0x00}) // version 1
+	coinbaseRaw.WriteByte(0x01)                       // tx_in_count = 1
+	coinbaseRaw.Write(make([]byte, 32))               // null prevout hash
+	coinbaseRaw.Write([]byte{0xff, 0xff, 0xff, 0xff}) // null prevout index
+	coinbaseRaw.Write([]byte{0x02, 0x01, 0x01})       // height push script
+	coinbaseRaw.Write([]byte{0xff, 0xff, 0xff, 0xff}) // sequence
+	coinbaseRaw.WriteByte(0x00)                       // tx_out_count = 0
+	coinbaseRaw.Write([]byte{0x00, 0x00, 0x00, 0x00}) // lock_time
+
+	cbTx := NewTransaction()
+	if _, err := cbTx.ParseFromSlice(coinbaseRaw.Bytes()); err != nil {
+		t.Fatalf("parse coinbase: %v", err)
+	}
+	if compact := cbTx.ToCompact(0); len(compact.Vin) != 0 {
+		t.Fatalf("coinbase ToCompact(0) kept %d transparent inputs, want 0", len(compact.Vin))
+	}
+
+	// Non-coinbase transaction at index 0 (as in mempool): must retain its transparent input.
+	var spendRaw bytes.Buffer
+	prevHash := bytes.Repeat([]byte{0xab}, 32)
+	spendRaw.Write([]byte{0x01, 0x00, 0x00, 0x00}) // version 1
+	spendRaw.WriteByte(0x01)                       // tx_in_count = 1
+	spendRaw.Write(prevHash)                       // non-null prevout hash
+	spendRaw.Write([]byte{0x02, 0x00, 0x00, 0x00}) // prevout index = 2
+	spendRaw.WriteByte(0x00)                       // empty script
+	spendRaw.Write([]byte{0xff, 0xff, 0xff, 0xff}) // sequence
+	spendRaw.WriteByte(0x00)                       // tx_out_count = 0
+	spendRaw.Write([]byte{0x00, 0x00, 0x00, 0x00}) // lock_time
+
+	spendTx := NewTransaction()
+	if _, err := spendTx.ParseFromSlice(spendRaw.Bytes()); err != nil {
+		t.Fatalf("parse non-coinbase: %v", err)
+	}
+	compact := spendTx.ToCompact(0)
+	if len(compact.Vin) != 1 || !bytes.Equal(compact.Vin[0].PrevoutTxid, prevHash) || compact.Vin[0].PrevoutIndex != 2 {
+		t.Fatalf("non-coinbase ToCompact(0) vin mismatch: %+v", compact.Vin)
+	}
+}
