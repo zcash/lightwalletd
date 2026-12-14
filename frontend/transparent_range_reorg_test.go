@@ -114,7 +114,7 @@ func TestTransparentTransactionRangeChainChange(t *testing.T) {
 					indexStep := transparentRangeRPCStep{method: "getaddresstxids", result: ids}
 					if tc.indexError {
 						indexStep.result = nil
-						indexStep.rpcErr = map[string]any{"code": -8, "message": "start must be less than or equal to end"}
+						indexStep.rpcErr = map[string]any{"code": -32602, "message": "start must be less than or equal to end"}
 					}
 					steps = append(steps, indexStep)
 					for _, tx := range tc.txs {
