@@ -193,6 +193,7 @@ func cacheRecoveryAssertTipCorrupt(t *testing.T, cache *BlockCache) {
 func TestCacheSyncFromHeightReplacesDiscardedBlocks(t *testing.T) {
 	cacheRecoveryTestLogger(t)
 	cache, dir, blocks := cacheRecoveryTestCache(t, 0)
+	t.Cleanup(func() { cache.Close() })
 	cache.Close()
 
 	cache = NewBlockCache(dir, "unittestnet", 0, 3)
