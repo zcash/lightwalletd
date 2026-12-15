@@ -11,12 +11,26 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/zcash/lightwalletd/hash32"
 	"github.com/zcash/lightwalletd/walletrpc"
 	"google.golang.org/protobuf/proto"
 )
+
+// cacheFormatVersion identifies the compact block projection stored in the
+// on-disk block cache so upgrades with new compact fields rebuild stale caches.
+const cacheFormatVersion = "2"
+
+// legacyCacheValidBelow maps a chain to the NU8 activation height, the first
+// height whose compact block can differ between cache format 1 and format 2
+// (format 2 adds the PQ transparent fields, which are empty before v7
+// transactions). Chains not listed are rebuilt from scratch.
+var legacyCacheValidBelow = map[string]int{
+	"main": 3685000,
+	"test": 4726000,
+}
 
 // BlockCache contains a consecutive set of recent compact blocks in marshalled form.
 type BlockCache struct {
@@ -169,9 +183,29 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 	if err != nil {
 		Log.Fatal("open ", c.lengthsName, " failed: ", err)
 	}
+	c.starts = []int64{0}
 	lengths, err := os.ReadFile(c.lengthsName)
 	if err != nil {
 		Log.Fatal("read ", c.lengthsName, " failed: ", err)
+	}
+	versionPath := DbVersionFileName(dbPath, chainName)
+	verBytes, verErr := os.ReadFile(versionPath)
+	versionMatches := verErr == nil && strings.TrimSpace(string(verBytes)) == cacheFormatVersion
+	// A cache with no version file was written by a build before format 2.
+	// Those builds stored the same bytes for every block below the first
+	// height that can carry PQ data, so keep that prefix and rewind to it
+	// instead of re-downloading the whole chain.
+	rewindTo := -1
+	if len(lengths) > 0 && !versionMatches {
+		if h, ok := legacyCacheValidBelow[chainName]; ok && os.IsNotExist(verErr) && h > startHeight {
+			rewindTo = h
+			Log.Warning("block cache has no format version, keeping blocks below ", h)
+		} else {
+			Log.Warning("block cache format version mismatch, recreating the cache")
+			c.clearDbFiles()
+			c.nextBlock = startHeight
+			lengths = nil
+		}
 	}
 	// 4 bytes per lengths[] value (block length)
 	discarded := false
@@ -188,8 +222,6 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 
 	// The last entry in starts[] is where to write the next block.
 	var offset int64
-	c.starts = nil
-	c.starts = append(c.starts, 0)
 	nBlocks := len(lengths) / 4
 	Log.Info("Reading ", nBlocks, " blocks from the cache ...")
 	for i := 0; i < nBlocks; i++ {
@@ -233,6 +265,18 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 		}
 		c.Sync()
 	}
+	if rewindTo >= 0 && c.nextBlock > rewindTo {
+		Log.Warning("rewinding the block cache from ", c.nextBlock, " to ", rewindTo)
+		c.Reorg(rewindTo)
+	}
+	// Stamp the version only once the cache holds nothing in an older
+	// projection, so a crash before this point retries the upgrade.
+	if !versionMatches {
+		c.Sync()
+		if err := writeVersionFile(versionPath, []byte(cacheFormatVersion+"\n")); err != nil {
+			Log.Fatal("write ", versionPath, " failed: ", err)
+		}
+	}
 	Log.Info("Done reading ", c.nextBlock-c.firstBlock, " blocks from disk cache")
 
 	// Initialize latestHash from the last block on disk so that the first
@@ -246,6 +290,48 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 func DbFileNames(dbPath string, chainName string) (string, string) {
 	return filepath.Join(dbPath, chainName, "lengths"),
 		filepath.Join(dbPath, chainName, "blocks")
+}
+
+// DbVersionFileName returns the path to the format version file for chainName's
+// block cache.
+func DbVersionFileName(dbPath string, chainName string) string {
+	return filepath.Join(dbPath, chainName, "version")
+}
+
+// writeVersionFile writes content to path via a temp file in the same
+// directory, syncs it, and renames it into place so a crash mid-write cannot
+// leave an empty version file behind.
+func writeVersionFile(path string, content []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".version-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // Add adds the given block to the cache at the given height, returning true
@@ -380,8 +466,12 @@ func (c *BlockCache) GetLatestHeight() int {
 
 // Sync ensures that the db files are flushed to disk, can be called unnecessarily.
 func (c *BlockCache) Sync() {
-	c.lengthsFile.Sync()
-	c.blocksFile.Sync()
+	if err := c.lengthsFile.Sync(); err != nil {
+		Log.Fatal("sync ", c.lengthsName, " failed: ", err)
+	}
+	if err := c.blocksFile.Sync(); err != nil {
+		Log.Fatal("sync ", c.blocksName, " failed: ", err)
+	}
 }
 
 // Close is Currently used only for testing.

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/btcjson"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/sirupsen/logrus"
 	"github.com/zcash/lightwalletd/hash32"
@@ -130,6 +131,8 @@ func resetGlobals() {
 	g_txList = nil
 	g_refreshing = false
 	g_generation = 0
+	SetPQSupport("", false)
+	SetPQCompactSupport(true)
 }
 
 // ------------------------------------------ GetLightdInfo()
@@ -227,8 +230,11 @@ func TestGetLightdInfo(t *testing.T) {
 	if getLightdInfo.LightwalletProtocolVersion != LightwalletProtocolVersion {
 		t.Error("unexpected LightwalletProtocolVersion", getLightdInfo.LightwalletProtocolVersion)
 	}
-	if getLightdInfo.LightwalletProtocolVersion == "" {
-		t.Error("LightwalletProtocolVersion must not be empty")
+	if getLightdInfo.LightwalletProtocolVersion != "v0.7.0" {
+		t.Error("unexpected LightwalletProtocolVersion value", getLightdInfo.LightwalletProtocolVersion)
+	}
+	if !getLightdInfo.PqCompactSupport {
+		t.Error("expected PqCompactSupport to default to true")
 	}
 	// If more than one network upgrade is pending, the closest
 	// (next) should be reported.
@@ -241,6 +247,164 @@ func TestGetLightdInfo(t *testing.T) {
 
 	if sleepCount != 1 || sleepDuration != 15*time.Second {
 		t.Error("unexpected sleeps", sleepCount, sleepDuration)
+	}
+}
+
+// TestGetLightdInfoNU8Mainnet verifies that GetLightdInfo reports Zakura 1.10.0's
+// Mainnet NU8 activation height (3,685,000, branch ID 42e13092) while pending
+// and switches ConsensusBranchId to 42e13092 once active.
+func TestGetLightdInfoNU8Mainnet(t *testing.T) {
+	testT = t
+	defer resetGlobals()
+	Time.Now = time.Now
+
+	for _, tc := range []struct {
+		name           string
+		blocks         int
+		nu8Status      string
+		chaintip       string
+		wantUpgrade    string
+		wantUpgradeHgt uint64
+		wantBranchID   string
+	}{
+		{
+			name:           "pending_mainnet_nu8",
+			blocks:         3_600_000,
+			nu8Status:      "pending",
+			chaintip:       "77190ad9",
+			wantUpgrade:    "NU8",
+			wantUpgradeHgt: 3_685_000,
+			wantBranchID:   "77190ad9",
+		},
+		{
+			name:           "active_mainnet_nu8",
+			blocks:         3_685_000,
+			nu8Status:      "active",
+			chaintip:       "42e13092",
+			wantUpgrade:    "",
+			wantUpgradeHgt: 0,
+			wantBranchID:   "42e13092",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			RawRequest = func(_ context.Context, method string, _ []json.RawMessage) (json.RawMessage, error) {
+				switch method {
+				case "getinfo":
+					return json.Marshal(ZcashdRpcReplyGetinfo{
+						Build:      "v1.10.0",
+						Subversion: "/Zakura:1.10.0/",
+					})
+				case "getblockchaininfo":
+					return json.Marshal(ZcashdRpcReplyGetblockchaininfo{
+						Chain:           "main",
+						Blocks:          tc.blocks,
+						EstimatedHeight: tc.blocks,
+						Consensus: ConsensusInfo{
+							Chaintip:  tc.chaintip,
+							Nextblock: tc.chaintip,
+						},
+						Upgrades: map[string]Upgradeinfo{
+							"76b809bb": {Name: "Sapling", ActivationHeight: 419_200, Status: "active"},
+							"77190ad9": {Name: "NU7", ActivationHeight: 3_543_405, Status: "active"},
+							"42e13092": {Name: "NU8", ActivationHeight: 3_685_000, Status: tc.nu8Status},
+						},
+					})
+				}
+				t.Fatalf("unexpected RPC method %q", method)
+				return nil, nil
+			}
+			info, err := GetLightdInfo()
+			if err != nil {
+				t.Fatalf("GetLightdInfo: %v", err)
+			}
+			if info.ChainName != "main" {
+				t.Errorf("ChainName = %q, want main", info.ChainName)
+			}
+			if info.UpgradeName != tc.wantUpgrade || info.UpgradeHeight != tc.wantUpgradeHgt {
+				t.Errorf("Upgrade = (%q, %d), want (%q, %d)",
+					info.UpgradeName, info.UpgradeHeight, tc.wantUpgrade, tc.wantUpgradeHgt)
+			}
+			if info.ConsensusBranchId != tc.wantBranchID {
+				t.Errorf("ConsensusBranchId = %q, want %q", info.ConsensusBranchId, tc.wantBranchID)
+			}
+		})
+	}
+}
+
+// genesisStub answers GetLightdInfo's RPCs like a node on chain whose genesis
+// block hash is genesis. It counts the genesis queries in queries.
+func genesisStub(chain, genesis string, queries *int) func(context.Context, string, []json.RawMessage) (json.RawMessage, error) {
+	return func(ctx context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
+		switch method {
+		case "getinfo":
+			return json.Marshal(ZcashdRpcReplyGetinfo{})
+		case "getblockchaininfo":
+			return json.Marshal(ZcashdRpcReplyGetblockchaininfo{Chain: chain})
+		case "getblockhash":
+			*queries++
+			if len(params) != 1 || string(params[0]) != "0" {
+				testT.Fatal("getblockhash must ask for height 0, got", params)
+			}
+			if genesis == "" {
+				return nil, &btcjson.RPCError{Code: -8, Message: "Block height out of range"}
+			}
+			return json.Marshal(genesis)
+		}
+		testT.Fatal("unexpected RPC method", method)
+		return nil, nil
+	}
+}
+
+// Zebra and Zakura report Regtest as "test", like Testnet. GetLightdInfo tells
+// the two apart by the genesis block, so a Regtest wallet sees "regtest". The
+// node has no PQ address support here: the name must not depend on it.
+func TestGetLightdInfoNamesRegtestByGenesis(t *testing.T) {
+	testT = t
+	defer resetGlobals()
+	defer func() { DarksideEnabled = false }()
+	const testnetGenesisHash = "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38"
+	for _, tc := range []struct {
+		name, chain, genesis string
+		darkside             bool
+		want                 string
+		wantQueries          int
+	}{
+		{"mainnet", "main", "", false, "main", 0},
+		{"testnet", "test", testnetGenesisHash, false, "test", 1},
+		{"zebra or zakura regtest", "test", regtestGenesisHash, false, "regtest", 1},
+		{"zcashd regtest", "regtest", "", false, "regtest", 0},
+		// The darkside test driver sets the name, and darkside has no genesis.
+		{"darkside", "test", "", true, "test", 0},
+	} {
+		Time.Now = time.Now
+		DarksideEnabled = tc.darkside
+		queries := 0
+		RawRequest = genesisStub(tc.chain, tc.genesis, &queries)
+		info, err := GetLightdInfo()
+		if err != nil {
+			t.Fatalf("%s: GetLightdInfo failed: %v", tc.name, err)
+		}
+		if info.ChainName != tc.want || queries != tc.wantQueries {
+			t.Errorf("%s: ChainName = %q after %d genesis queries, want %q after %d",
+				tc.name, info.ChainName, queries, tc.want, tc.wantQueries)
+		}
+	}
+}
+
+// A "test" node that does not return its genesis block hash fails
+// GetLightdInfo, as a failed getblockchaininfo does, instead of reporting a
+// name that may be wrong.
+func TestGetLightdInfoFailsWithoutGenesis(t *testing.T) {
+	testT = t
+	defer resetGlobals()
+	Time.Now = time.Now
+	queries := 0
+	RawRequest = genesisStub("test", "", &queries)
+	if info, err := GetLightdInfo(); err == nil {
+		t.Fatalf("GetLightdInfo = %v, want the getblockhash error", info)
+	}
+	if queries != 1 {
+		t.Errorf("%d genesis queries, want 1", queries)
 	}
 }
 
@@ -1264,6 +1428,51 @@ func TestFilterTxPoolIronwood(t *testing.T) {
 	defaultFiltered := filterBlockPool([]*walletrpc.CompactTx{tx}, nil)
 	if len(defaultFiltered) != 1 || len(defaultFiltered[0].IronwoodActions) != 1 {
 		t.Fatal("default shielded filter should keep ironwood actions")
+	}
+}
+
+func TestFilterTxPoolPQTransparent(t *testing.T) {
+	tx := &walletrpc.CompactTx{
+		Index:   3,
+		Txid:    []byte{1, 2, 3},
+		Vin:     []*walletrpc.CompactTxIn{{PrevoutTxid: []byte{4}, PrevoutIndex: 0}},
+		Vout:    []*walletrpc.TxOut{{Value: 5}},
+		Actions: []*walletrpc.CompactOrchardAction{{Nullifier: []byte{6}}},
+		PqVin:   []*walletrpc.CompactTxIn{{PrevoutTxid: []byte{7}, PrevoutIndex: 1}},
+		PqVout:  []*walletrpc.CompactPqTxOut{{Index: 1, Value: 8, Scheme: 1, Commitment: []byte{9}}},
+	}
+	pq := FilterTxPool(tx, []walletrpc.PoolType{walletrpc.PoolType_PQ_TRANSPARENT})
+	if pq == nil || len(pq.PqVin) != 1 || len(pq.PqVout) != 1 ||
+		len(pq.Vin) != 0 || len(pq.Vout) != 0 || len(pq.Actions) != 0 {
+		t.Fatalf("PQ_TRANSPARENT must select pqVin and pqVout only: %v", pq)
+	}
+	transparent := FilterTxPool(tx, []walletrpc.PoolType{walletrpc.PoolType_TRANSPARENT})
+	if transparent == nil || len(transparent.Vin) != 1 || len(transparent.Vout) != 1 ||
+		len(transparent.PqVin) != 0 || len(transparent.PqVout) != 0 {
+		t.Fatalf("TRANSPARENT must not select PQ data: %v", transparent)
+	}
+	shielded := filterBlockPool([]*walletrpc.CompactTx{tx}, nil)
+	if len(shielded) != 1 || len(shielded[0].PqVin) != 0 || len(shielded[0].PqVout) != 0 {
+		t.Fatalf("the default filter must not select PQ data: %v", shielded)
+	}
+
+	// A transaction with only a PQ output is returned for PQ_TRANSPARENT
+	// and dropped for any other pool.
+	receive := &walletrpc.CompactTx{Index: 1, PqVout: tx.PqVout}
+	if FilterTxPool(receive, []walletrpc.PoolType{walletrpc.PoolType_PQ_TRANSPARENT}) == nil {
+		t.Fatal("a PQ receive was dropped")
+	}
+	if got := FilterTxPool(receive, []walletrpc.PoolType{
+		walletrpc.PoolType_TRANSPARENT, walletrpc.PoolType_SAPLING,
+	}); got != nil {
+		t.Fatalf("a PQ-only transaction was returned without PQ_TRANSPARENT: %v", got)
+	}
+
+	// PQ_TRANSPARENT is a known pool type, so canonicalization keeps it
+	// apart from unknown values.
+	if got := CanonicalPoolTypes([]walletrpc.PoolType{walletrpc.PoolType_PQ_TRANSPARENT, 99, 100}); !slices.Equal(got,
+		[]walletrpc.PoolType{walletrpc.PoolType_PQ_TRANSPARENT, 99}) {
+		t.Fatalf("canonical pool types %v", got)
 	}
 }
 

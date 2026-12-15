@@ -1,0 +1,3 @@
+# source: zakura-core/common 910a12672edf5c8610c78c5b166e32cf5b4adea5 crates/zcash_address/src/kind/unified/pq_ua_lookup_vectors.json
+# Check from this directory with: sha256sum -c SHA256SUMS
+8c010cda30f6601facc3376590d09d992c9bddcf6be930549f5287fafe0d5fda  pq_ua_lookup_vectors.json
