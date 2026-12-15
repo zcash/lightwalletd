@@ -174,6 +174,7 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 		Log.Fatal("read ", c.lengthsName, " failed: ", err)
 	}
 	// 4 bytes per lengths[] value (block length)
+	discarded := false
 	if syncFromHeight >= 0 {
 		if syncFromHeight < startHeight {
 			syncFromHeight = startHeight
@@ -181,6 +182,7 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 		if (syncFromHeight-startHeight)*4 < len(lengths) {
 			// discard the entries at and beyond (newer than) the specified height
 			lengths = lengths[:(syncFromHeight-startHeight)*4]
+			discarded = true
 		}
 	}
 
@@ -220,6 +222,16 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 			}
 		}
 		c.nextBlock++
+	}
+	// Remove the discarded blocks from disk, or new blocks are appended after them.
+	if discarded && c.nextBlock-c.firstBlock == nBlocks {
+		if err := c.lengthsFile.Truncate(int64(4 * nBlocks)); err != nil {
+			Log.Fatal("truncate lengths file failed: ", err)
+		}
+		if err := c.blocksFile.Truncate(c.starts[nBlocks]); err != nil {
+			Log.Fatal("truncate blocks file failed: ", err)
+		}
+		c.Sync()
 	}
 	Log.Info("Done reading ", c.nextBlock-c.firstBlock, " blocks from disk cache")
 

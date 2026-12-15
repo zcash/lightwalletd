@@ -187,3 +187,38 @@ func cacheRecoveryAssertTipCorrupt(t *testing.T, cache *BlockCache) {
 		t.Fatal("corrupted tip passed its checksum check")
 	}
 }
+
+// --sync-from-height must remove the discarded blocks from disk, so the
+// re-fetched blocks replace them instead of being appended after them.
+func TestCacheSyncFromHeightReplacesDiscardedBlocks(t *testing.T) {
+	cacheRecoveryTestLogger(t)
+	cache, dir, blocks := cacheRecoveryTestCache(t, 0)
+	cache.Close()
+
+	cache = NewBlockCache(dir, "unittestnet", 0, 3)
+	if got := cache.GetNextHeight(); got != 3 {
+		t.Fatalf("next height %d after --sync-from-height 3, want 3", got)
+	}
+	refetched := proto.Clone(blocks[3]).(*walletrpc.CompactBlock)
+	refetched.Time++
+	want := append(append([]*walletrpc.CompactBlock{}, blocks[:3]...), refetched, blocks[4], blocks[5])
+	for height := 3; height < 6; height++ {
+		if err := cache.Add(height, want[height]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := cache.Get(3); got == nil || !proto.Equal(got, refetched) {
+		t.Fatal("block 3 is not the re-fetched block")
+	}
+
+	cache.Close()
+	cache = NewBlockCache(dir, "unittestnet", 0, -1)
+	if got := cache.GetNextHeight(); got != 6 {
+		t.Fatalf("next height %d after restart, want 6", got)
+	}
+	for height, w := range want {
+		if got := cache.Get(height); got == nil || !proto.Equal(got, w) {
+			t.Fatalf("block %d is wrong after restart", height)
+		}
+	}
+}
