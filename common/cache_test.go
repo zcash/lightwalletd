@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zcash/lightwalletd/hash32"
@@ -473,6 +474,16 @@ func TestLegacyCacheKeepsBlocksBelowNU8(t *testing.T) {
 			defer re.Close()
 			if tc.wantNext != 0 && re.GetNextHeight() != tc.wantNext {
 				t.Fatalf("after restart next height %d, want %d", re.GetNextHeight(), tc.wantNext)
+			}
+			// Atomic version write must not leave stray temp files in the cache directory.
+			entries, err := os.ReadDir(filepath.Join(dir, tc.chain))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), ".version-") {
+					t.Fatalf("stray temp version file left behind: %s", e.Name())
+				}
 			}
 		})
 	}

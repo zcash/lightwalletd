@@ -230,7 +230,7 @@ func TestGetLightdInfo(t *testing.T) {
 	if getLightdInfo.LightwalletProtocolVersion != LightwalletProtocolVersion {
 		t.Error("unexpected LightwalletProtocolVersion", getLightdInfo.LightwalletProtocolVersion)
 	}
-	if getLightdInfo.LightwalletProtocolVersion != "v0.7.0-pq.1" {
+	if getLightdInfo.LightwalletProtocolVersion != "v0.7.0" {
 		t.Error("unexpected LightwalletProtocolVersion value", getLightdInfo.LightwalletProtocolVersion)
 	}
 	if !getLightdInfo.PqCompactSupport {

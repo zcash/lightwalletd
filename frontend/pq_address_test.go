@@ -328,8 +328,8 @@ func TestGetLightdInfoReportsPQSupport(t *testing.T) {
 		if err != nil {
 			t.Fatal("GetLightdInfo failed:", err)
 		}
-		if info.LightwalletProtocolVersion != "v0.7.0-pq.1" {
-			t.Errorf("LightwalletProtocolVersion = %q, want %q", info.LightwalletProtocolVersion, "v0.7.0-pq.1")
+		if info.LightwalletProtocolVersion != "v0.7.0" {
+			t.Errorf("LightwalletProtocolVersion = %q, want %q", info.LightwalletProtocolVersion, "v0.7.0")
 		}
 		if info.PqTransparentSupport != tc.transparent {
 			t.Errorf("PqTransparentSupport = %v, want %v", info.PqTransparentSupport, tc.transparent)

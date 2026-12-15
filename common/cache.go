@@ -273,7 +273,7 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 	// projection, so a crash before this point retries the upgrade.
 	if !versionMatches {
 		c.Sync()
-		if err := os.WriteFile(versionPath, []byte(cacheFormatVersion+"\n"), 0644); err != nil {
+		if err := writeVersionFile(versionPath, []byte(cacheFormatVersion+"\n")); err != nil {
 			Log.Fatal("write ", versionPath, " failed: ", err)
 		}
 	}
@@ -296,6 +296,42 @@ func DbFileNames(dbPath string, chainName string) (string, string) {
 // block cache.
 func DbVersionFileName(dbPath string, chainName string) string {
 	return filepath.Join(dbPath, chainName, "version")
+}
+
+// writeVersionFile writes content to path via a temp file in the same
+// directory, syncs it, and renames it into place so a crash mid-write cannot
+// leave an empty version file behind.
+func writeVersionFile(path string, content []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".version-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpName, 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // Add adds the given block to the cache at the given height, returning true
@@ -430,8 +466,12 @@ func (c *BlockCache) GetLatestHeight() int {
 
 // Sync ensures that the db files are flushed to disk, can be called unnecessarily.
 func (c *BlockCache) Sync() {
-	c.lengthsFile.Sync()
-	c.blocksFile.Sync()
+	if err := c.lengthsFile.Sync(); err != nil {
+		Log.Fatal("sync ", c.lengthsName, " failed: ", err)
+	}
+	if err := c.blocksFile.Sync(); err != nil {
+		Log.Fatal("sync ", c.blocksName, " failed: ", err)
+	}
 }
 
 // Close is Currently used only for testing.

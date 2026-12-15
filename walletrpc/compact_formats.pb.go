@@ -218,7 +218,8 @@ type CompactTx struct {
 	// clients requiring an exact fee can decode the full transaction.
 	//
 	// For earlier versions, a stateless server leaves this unset when the
-	// transaction has transparent inputs. Otherwise, the fee is:
+	// transaction has transparent inputs. If there are no transparent inputs,
+	// the fee is:
 	//    valueBalanceSapling + valueBalanceOrchard + valueBalanceIronwood
 	//    + sum(vPubNew) - sum(vPubOld) - sum(tOut)
 	Fee             uint32                  `protobuf:"varint,3,opt,name=fee,proto3" json:"fee,omitempty"`

@@ -36,7 +36,8 @@ const (
 	PoolType_IRONWOOD          PoolType = 4
 	// Selects `CompactTx.pqVin` and `CompactTx.pqVout` only.
 	// If `LightdInfo.pqCompactSupport` is false, `GetBlockRange` and `GetMempoolTx`
-	// MUST return `UNIMPLEMENTED`. Clients MUST check `pqCompactSupport`.
+	// MUST return `UNIMPLEMENTED` when the request includes `PQ_TRANSPARENT`.
+	// Clients MUST check `pqCompactSupport`.
 	PoolType_PQ_TRANSPARENT PoolType = 5
 )
 
