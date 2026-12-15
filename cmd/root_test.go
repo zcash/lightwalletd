@@ -11,6 +11,9 @@ func TestFileExists(t *testing.T) {
 	if fileExists("nonexistent-file") {
 		t.Fatal("fileExists unexpected success")
 	}
+	if fileExists("invalid\x00path") {
+		t.Fatal("fileExists accepted a path containing a NUL byte")
+	}
 	// If the path exists but is a directory, should return false
 	if fileExists(".") {
 		t.Fatal("fileExists unexpected success")
