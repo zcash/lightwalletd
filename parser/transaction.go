@@ -33,6 +33,11 @@ type rawTransaction struct {
 	//bindingSigSapling   []byte
 	orchardActions  []action
 	ironwoodActions []action
+	// Post-quantum (PQ) transparent inputs and outputs from the ZIP 273
+	// v7 transparent bundle (Common 7.0.0). Compact transactions omit both
+	// until the compact PQ fields are wired up.
+	pqInputs  []txIn
+	pqOutputs []pqTxOut
 	// Whether a ZIP 248 v7 transaction carries a coinbase bundle, its
 	// block height, and its explicit fee bundle delta (negative when paying a fee).
 	hasCoinbaseBundle bool

@@ -45,6 +45,7 @@ const (
 	minV7ValuePoolDeltaBytes = 10 // 1-byte bundleType + 1-byte bundleVariant + 8-byte int64 value
 	minV7BundleDataBytes     = 3  // 1-byte bundleType + 1-byte bundleVariant + 1-byte payload length
 	minV7TxInBytes           = 40 // 32-byte prevout hash + 4-byte index + 4-byte sequence
+	minV7PQTxOutBytes        = 42 // 8-byte value + 1-byte format + 1-byte scheme + 32-byte commitment
 	minV7LockboxDepositBytes = 9  // 1-byte lockboxId + 8-byte uint64 value
 	minV7MinerSignalBytes    = 2  // 1-byte signalCode + 1-byte levelOfSupport
 )
