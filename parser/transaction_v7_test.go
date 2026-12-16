@@ -41,17 +41,6 @@ type v7TestMinerSignal struct {
 	support byte
 }
 
-func appendCompactSize(b []byte, n int) []byte {
-	switch {
-	case n < 253:
-		return append(b, byte(n))
-	case n <= 0xFFFF:
-		return binary.LittleEndian.AppendUint16(append(b, 253), uint16(n))
-	default:
-		return binary.LittleEndian.AppendUint32(append(b, 254), uint32(n))
-	}
-}
-
 // buildV7Tx encodes a ZIP 248 v7 transaction (16-byte common header followed
 // by mValuePoolDeltas, mEffectBundles, and mAuthBundles). It intentionally
 // omits validation so tests can construct malformed transactions.

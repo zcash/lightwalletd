@@ -3,6 +3,8 @@ package common
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"strings"
@@ -283,5 +285,184 @@ func TestDarksideGetaddressutxosServesPQCoin(t *testing.T) {
 	}
 	if len(reply) != 1 || reply[0] != pqCoin {
 		t.Fatalf("expected only the PQ coin, got %+v", reply)
+	}
+}
+
+// TestDarksideSetTxID checks that darkside mode gives a v7 transaction its
+// ZIP 248 txid, keeps SHA256d for other transactions, and rejects a v7
+// transaction whose ZIP 248 txid cannot be computed.
+func TestDarksideSetTxID(t *testing.T) {
+	// firstVector returns the given hex columns of the first vector in a
+	// zcash-test-vectors JSON file, whose first two rows are the source and
+	// the column names.
+	firstVector := func(path string, columns ...int) [][]byte {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows [][]json.RawMessage
+		if err := json.Unmarshal(data, &rows); err != nil {
+			t.Fatal(err)
+		}
+		var fields [][]byte
+		for _, c := range columns {
+			var s string
+			if err := json.Unmarshal(rows[2][c], &s); err != nil {
+				t.Fatal(err)
+			}
+			b, err := hex.DecodeString(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fields = append(fields, b)
+		}
+		return fields
+	}
+	sha256d := func(b []byte) hash32.T {
+		digest := sha256.Sum256(b)
+		return sha256.Sum256(digest[:])
+	}
+
+	v5Raw := firstVector("../testdata/tx_v5.json", 0)[0]
+	v7 := firstVector("../testdata/zip_0248_tx.json", 2, 3) // tx, txid
+	// A v7 transaction with an empty effecting bundle of unknown type 99,
+	// which the parser skips but whose effects digest is unknown.
+	unknownRaw, _ := hex.DecodeString("0700008020a387879230e14264000000" + "00" + "01630000" + "00")
+
+	parse := func(name string, raw []byte) *parser.Transaction {
+		tx := parser.NewTransaction()
+		if rest, err := tx.ParseFromSlice(raw); err != nil || len(rest) != 0 {
+			t.Fatalf("%s: parse: %v, %d trailing bytes", name, err, len(rest))
+		}
+		return tx
+	}
+
+	for _, tt := range []struct {
+		name string
+		raw  []byte
+		want hash32.T
+	}{
+		{"v5", v5Raw, sha256d(v5Raw)},
+		{"v7", v7[0], hash32.FromSlice(v7[1])},
+	} {
+		tx := parse(tt.name, tt.raw)
+		if err := darksideSetTxID(tx); err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		if got := tx.GetEncodableHash(); got != tt.want {
+			t.Errorf("%s: txid %x, want %x", tt.name, got, tt.want)
+		}
+	}
+
+	// The unknown-bundle transaction gets an error and no txid, in
+	// particular not the SHA256d of its encoding.
+	tx := parse("v7 with unknown bundle", unknownRaw)
+	if err := darksideSetTxID(tx); err == nil {
+		t.Fatal("v7 with unknown bundle: no error")
+	}
+	if got := tx.GetEncodableHash(); got != hash32.Nil {
+		t.Errorf("v7 with unknown bundle: txid set to %x", got)
+	}
+
+	// sendrawtransaction rejects it instead of accepting it.
+	mutex.Lock()
+	state.cache = NewBlockCache(t.TempDir(), unitTestChain, 100, 0)
+	mutex.Unlock()
+	if err := DarksideReset(100, "cafe", "test", 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	param, _ := json.Marshal(hex.EncodeToString(unknownRaw))
+	if _, err := darksideRawRequest("sendrawtransaction", []json.RawMessage{param}); err == nil {
+		t.Error("sendrawtransaction accepted a v7 transaction without a txid")
+	}
+	if len(state.incomingTransactions) != 0 {
+		t.Errorf("sendrawtransaction kept %d transactions", len(state.incomingTransactions))
+	}
+}
+
+// TestDarksideRefusesV7WithoutTxID checks that darkside mode refuses a v7
+// transaction whose ZIP 248 txid cannot be computed wherever it can enter,
+// and that the requests that read transactions fail rather than invent a txid
+// if one gets in anyway.
+func TestDarksideRefusesV7WithoutTxID(t *testing.T) {
+	// A v7 transaction with an empty effecting bundle of unknown type 99.
+	badTx, _ := hex.DecodeString("0700008020a387879230e14264000000" + "00" + "01630000" + "00")
+	// A block at height 797905 with a v4 coinbase transaction (the one
+	// DarksideStageBlocksCreate uses) followed by badTx.
+	coinbase, _ := hex.DecodeString("0400008085202f890100000000000000000000000000000000000000000000000000" +
+		"00000000000000ffffffff2a03d12c0c00043855975e464b8896790758f824ceac97836" +
+		"22c17ed38f1669b8a45ce1da857dbbe7950e2ffffffff02a0ebce1d000000001976a914" +
+		"7ed15946ec14ae0cd8fa8991eb6084452eb3f77c88ac405973070000000017a914e445cf" +
+		"a944b6f2bdacefbda904a81d5fdd26d77f8700000000000000000000000000000000000000")
+	header, err := (&parser.BlockHeader{RawBlockHeader: &parser.RawBlockHeader{
+		Version:  4,
+		Solution: make([]byte, 1344),
+	}}).MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	badBlock := append(append(append(header, 2), coinbase...), badTx...)
+	if block := parser.NewBlock(); func() bool {
+		rest, err := block.ParseFromSlice(badBlock)
+		return err != nil || len(rest) != 0 || block.GetHeight() != 797905
+	}() {
+		t.Fatal("test block does not parse as expected")
+	}
+
+	reset := func() {
+		mutex.Lock()
+		state.cache = NewBlockCache(t.TempDir(), unitTestChain, 100, 0)
+		mutex.Unlock()
+		if err := DarksideReset(100, "cafe", "test", 0, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := func(method string, params ...string) error {
+		var raw []json.RawMessage
+		for _, p := range params {
+			raw = append(raw, json.RawMessage(p))
+		}
+		_, err := darksideRawRequest(method, raw)
+		return err
+	}
+
+	// Every way in refuses it.
+	reset()
+	if err := DarksideStageTransaction(101, badTx); err == nil {
+		t.Error("StageTransactions accepted the transaction")
+	}
+	if err := DarksideStageBlockStream(hex.EncodeToString(badBlock)); err == nil {
+		t.Error("StageBlocksStream accepted the block")
+	}
+	if err := DarksideAddAddressTransaction(&walletrpc.DarksideAddressTransaction{
+		Address: "t1x", Data: badTx, Height: 101,
+	}); err == nil {
+		t.Error("AddAddressTransaction accepted the transaction")
+	}
+	if len(state.stagedTransactions) != 0 || len(state.stagedBlocks) != 0 ||
+		len(state.getAddressTransactions) != 0 {
+		t.Error("a refused transaction or block was kept")
+	}
+
+	// If it is already in the state, the requests that read it fail.
+	state.latestHeight = 100
+	state.activeBlocks = []*activeBlock{{bytes: badBlock}}
+	if err := request("getblock", `"100"`, `1`); err == nil {
+		t.Error("getblock gave txids for the block")
+	}
+	if err := request("getrawtransaction", `"`+strings.Repeat("00", 32)+`"`, `1`); err == nil {
+		t.Error("getrawtransaction searched past the block")
+	}
+	reset()
+	state.stagedTransactions = []stagedTx{{height: 101, bytes: badTx}}
+	if err := request("getrawmempool"); err == nil {
+		t.Error("getrawmempool gave a txid for the transaction")
+	}
+	reset()
+	state.getAddressTransactions = []*walletrpc.DarksideAddressTransaction{
+		{Address: "t1x", Data: badTx, Height: 101},
+	}
+	if err := request("getaddresstxids", `{"addresses":["t1x"],"start":0}`); err == nil {
+		t.Error("getaddresstxids gave a txid for the transaction")
 	}
 }

@@ -122,20 +122,35 @@ type darksideProtocolSubtreeRoots struct {
 // the command line.
 var DarksideEnabled bool
 
-func darksideSetTxID(tx *parser.Transaction) {
-	// SHA256d
-	// This is correct for V4 transactions, but not for V5, but in this test
-	// environment, it's harmless (the incorrect txid calculation can't be
-	// detected). This will be fixed when lightwalletd calculates txids correctly .
+// darksideSetTxID sets the txid of tx. A v7 transaction gets its ZIP 248
+// txid; if that cannot be computed, the txid is left unset and an error is
+// returned, so the caller must reject the transaction. Other transactions get
+// SHA256d of their encoding, which is correct for v4 and earlier but not for
+// v5 or v6.
+func darksideSetTxID(tx *parser.Transaction) error {
+	txid, err := tx.ZIP248TxID()
+	if err == nil {
+		tx.SetTxID(txid)
+		return nil
+	}
+	if !errors.Is(err, parser.ErrNotV7) {
+		return fmt.Errorf("darkside: cannot compute the txid of a v7 transaction: %w", err)
+	}
 	digest := sha256.Sum256(tx.Bytes())
 	digest = sha256.Sum256(digest[:])
 	tx.SetTxID(digest)
+	return nil
 }
 
-func darksideSetBlockTxID(block *parser.Block) {
+// darksideSetBlockTxID sets the txid of every transaction in block, and
+// returns the first error from darksideSetTxID.
+func darksideSetBlockTxID(block *parser.Block) error {
 	for _, tx := range block.Transactions() {
-		darksideSetTxID(tx)
+		if err := darksideSetTxID(tx); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // DarksideInit should be called once at startup in darksidewalletd mode.
@@ -396,6 +411,11 @@ func darksideStageBlock(caller string, b []byte) error {
 		return errors.New(fmt.Sprint("block height ", block.GetHeight(),
 			" is less than sapling activation height ", state.startHeight))
 	}
+	// Refuse a block with a transaction that can't be given a txid now,
+	// rather than failing every later request that reads this block.
+	if err := darksideSetBlockTxID(block); err != nil {
+		return err
+	}
 	state.stagedBlocks = append(state.stagedBlocks, b)
 	return nil
 }
@@ -609,7 +629,9 @@ func darksideRawRequest(method string, params []json.RawMessage) (json.RawMessag
 			// verbose mode, all that's currently needed is txid
 			block := parser.NewBlock()
 			block.ParseFromSlice(state.activeBlocks[blockIndex].bytes)
-			darksideSetBlockTxID(block)
+			if err := darksideSetBlockTxID(block); err != nil {
+				return nil, err
+			}
 			var r struct {
 				Tx    []string `json:"tx"`
 				Hash  string   `json:"hash"`
@@ -671,7 +693,9 @@ func darksideRawRequest(method string, params []json.RawMessage) (json.RawMessag
 			if err != nil {
 				return nil, errors.New("failed to parse stored address transaction")
 			}
-			darksideSetTxID(tx)
+			if err := darksideSetTxID(tx); err != nil {
+				return nil, err
+			}
 			matchingTxids = append(matchingTxids, tx.GetDisplayHashString())
 		}
 		return json.Marshal(matchingTxids)
@@ -698,28 +722,37 @@ func darksideRawRequest(method string, params []json.RawMessage) (json.RawMessag
 		if len(rest) != 0 {
 			return nil, errors.New("transaction serialization is too long")
 		}
-		darksideSetTxID(tx)
+		if err := darksideSetTxID(tx); err != nil {
+			return nil, err
+		}
 		state.incomingTransactions = append(state.incomingTransactions, txBytes)
 
 		return []byte(tx.GetDisplayHashString()), nil
 
 	case "getrawmempool":
 		reply := make([]string, 0)
-		addTxToReply := func(txBytes []byte) {
+		addTxToReply := func(txBytes []byte) error {
 			ctx := parser.NewTransaction()
 			ctx.ParseFromSlice(txBytes)
-			darksideSetTxID(ctx)
+			if err := darksideSetTxID(ctx); err != nil {
+				return err
+			}
 			reply = append(reply, ctx.GetDisplayHashString())
+			return nil
 		}
 		for _, blockBytes := range state.stagedBlocks {
 			block := parser.NewBlock()
 			block.ParseFromSlice(blockBytes)
 			for _, tx := range block.Transactions() {
-				addTxToReply(tx.Bytes())
+				if err := addTxToReply(tx.Bytes()); err != nil {
+					return nil, err
+				}
 			}
 		}
 		for _, tx := range state.stagedTransactions {
-			addTxToReply(tx.bytes)
+			if err := addTxToReply(tx.bytes); err != nil {
+				return nil, err
+			}
 		}
 		return json.Marshal(reply)
 
@@ -853,48 +886,52 @@ func darksideGetRawTransaction(params []json.RawMessage) (json.RawMessage, error
 	// Linear search for the tx, somewhat inefficient but this is test code
 	// and there aren't many blocks. If this becomes a performance problem,
 	// we can maintain a map of transactions indexed by txid.
-	findTxInBlock := func(b []byte) json.RawMessage {
+	findTxInBlock := func(b []byte) (json.RawMessage, error) {
 		block := parser.NewBlock()
 		_, _ = block.ParseFromSlice(b)
-		darksideSetBlockTxID(block)
+		if err := darksideSetBlockTxID(block); err != nil {
+			return nil, err
+		}
 		for _, tx := range block.Transactions() {
 			if tx.GetDisplayHashString() == txidBigEndian {
-				return marshalReply(tx, block.GetHeight())
+				return marshalReply(tx, block.GetHeight()), nil
 			}
 		}
-		return nil
+		return nil, nil
 	}
-	findTxInActiveBlocks := func(blocks []*activeBlock) json.RawMessage {
+	findTxInActiveBlocks := func(blocks []*activeBlock) (json.RawMessage, error) {
 		for _, b := range blocks {
-			ret := findTxInBlock(b.bytes)
-			if ret != nil {
-				return ret
+			ret, err := findTxInBlock(b.bytes)
+			if ret != nil || err != nil {
+				return ret, err
 			}
 		}
-		return nil
+		return nil, nil
 	}
-	findTxInBlocks := func(blocks [][]byte) json.RawMessage {
+	findTxInBlocks := func(blocks [][]byte) (json.RawMessage, error) {
 		for _, b := range blocks {
-			ret := findTxInBlock(b)
-			if ret != nil {
-				return ret
+			ret, err := findTxInBlock(b)
+			if ret != nil || err != nil {
+				return ret, err
 			}
 		}
-		return nil
+		return nil, nil
 	}
 	// Search for the transaction (by txid) in the 3 places it could be.
-	reply := findTxInActiveBlocks(state.activeBlocks)
-	if reply != nil {
-		return reply, nil
+	reply, err := findTxInActiveBlocks(state.activeBlocks)
+	if reply != nil || err != nil {
+		return reply, err
 	}
-	reply = findTxInBlocks(state.stagedBlocks)
-	if reply != nil {
-		return reply, nil
+	reply, err = findTxInBlocks(state.stagedBlocks)
+	if reply != nil || err != nil {
+		return reply, err
 	}
 	for _, stx := range state.stagedTransactions {
 		tx := parser.NewTransaction()
 		_, _ = tx.ParseFromSlice(stx.bytes)
-		darksideSetTxID(tx)
+		if err := darksideSetTxID(tx); err != nil {
+			return nil, err
+		}
 		if tx.GetDisplayHashString() == txidBigEndian {
 			return marshalReply(tx, 0), nil
 		}
@@ -906,7 +943,9 @@ func darksideGetRawTransaction(params []json.RawMessage) (json.RawMessage, error
 		if err != nil {
 			continue
 		}
-		darksideSetTxID(tx)
+		if err := darksideSetTxID(tx); err != nil {
+			return nil, err
+		}
 		if tx.GetDisplayHashString() == txidBigEndian {
 			return marshalReply(tx, int(entry.Height)), nil
 		}
@@ -927,6 +966,9 @@ func stageTransaction(height int, txBytes []byte) error {
 	}
 	if len(rest) != 0 {
 		return errors.New("transaction serialization is too long")
+	}
+	if err := darksideSetTxID(tx); err != nil {
+		return err
 	}
 	state.stagedTransactions = append(state.stagedTransactions,
 		stagedTx{
@@ -1001,6 +1043,14 @@ func DarksideClearAddressUtxos() error {
 }
 
 func DarksideAddAddressTransaction(arg *walletrpc.DarksideAddressTransaction) error {
+	// A transaction that doesn't parse is refused only when it is read, as
+	// before, but one that parses must have a txid.
+	tx := parser.NewTransaction()
+	if _, err := tx.ParseFromSlice(arg.Data); err == nil {
+		if err := darksideSetTxID(tx); err != nil {
+			return err
+		}
+	}
 	mutex.Lock()
 	state.getAddressTransactions = append(state.getAddressTransactions, arg)
 	mutex.Unlock()
