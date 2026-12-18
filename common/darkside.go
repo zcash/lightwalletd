@@ -639,13 +639,21 @@ func darksideRawRequest(method string, params []json.RawMessage) (json.RawMessag
 		}
 		return json.Marshal(hex.EncodeToString(state.activeBlocks[blockIndex].bytes))
 
-	case "getbestblockhash":
-		if len(state.activeBlocks) == 0 {
-			Log.Fatal("getbestblockhash: no blocks")
+	case "getblockhash", "getbestblockhash":
+		height := state.latestHeight
+		if method == "getblockhash" {
+			if len(params) != 1 || json.Unmarshal(params[0], &height) != nil {
+				return nil, errors.New("invalid getblockhash height")
+			}
 		}
-		index := state.latestHeight - state.startHeight
+		index := height - state.startHeight
+		if height > state.latestHeight || index < 0 || index >= len(state.activeBlocks) {
+			return nil, errors.New("block not found")
+		}
 		block := parser.NewBlock()
-		block.ParseFromSlice(state.activeBlocks[index].bytes)
+		if _, err := block.ParseFromSlice(state.activeBlocks[index].bytes); err != nil {
+			return nil, err
+		}
 		return json.Marshal(block.GetDisplayHashString())
 
 	case "getaddresstxids":

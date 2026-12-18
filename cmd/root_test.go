@@ -91,13 +91,17 @@ func startupNode(t *testing.T, genesis, hrp string) *httptest.Server {
 			}
 		case "getblockhash":
 			result = genesis
-		case "getaddressbalance":
+		case "getaddressbalance", "getaddresstxids", "getaddressutxos":
 			var arg struct {
 				Addresses []string `json:"addresses"`
 			}
 			if len(req.Params) == 1 && json.Unmarshal(req.Params[0], &arg) == nil &&
 				len(arg.Addresses) == 1 && strings.HasPrefix(arg.Addresses[0], hrp+"1") {
-				result = map[string]any{"balance": 0, "received": 0}
+				if req.Method == "getaddressbalance" {
+					result = map[string]any{"balance": 0, "received": 0}
+				} else {
+					result = []any{}
+				}
 			} else {
 				rpcErr = map[string]any{"code": -5, "message": "Invalid address"}
 			}

@@ -50,6 +50,7 @@ Lightwalletd uses the following node RPCs:
 - `getinfo`
 - `getblockchaininfo`
 - `getbestblockhash`
+- `getblockhash`
 - `z_gettreestate`
 - `getblock`
 - `getrawtransaction`
@@ -58,6 +59,37 @@ Lightwalletd uses the following node RPCs:
 - `getaddresstxids`
 - `getaddressbalance`
 - `getaddressutxos`
+
+### PQ address history
+
+Point lightwalletd at one `zebrad` instance. PQ history requires a node
+that indexes receipts and spends (including spends of older outputs) as
+part of best-chain state. Zebra [reads the finalized and best non-finalized
+indexes together](https://github.com/ZcashFoundation/zebra/blob/c9cd7db8d810677328873059f9653db6bee95cf2/zebra-state/src/service/read/address/tx_id.rs#L63-L130)
+and [rejects oversized results](https://github.com/ZcashFoundation/zebra/blob/c9cd7db8d810677328873059f9653db6bee95cf2/zebra-rpc/src/methods.rs#L3019-L3070).
+Its `getaddresstxids` can clamp the range to the node's tip.
+[`getblockhash`](https://github.com/ZcashFoundation/zebra/blob/c9cd7db8d810677328873059f9653db6bee95cf2/zebra-rpc/src/methods.rs#L3246-L3272)
+checks the same height limit and reads the best-chain state, failing if
+the requested height is unavailable.
+
+For `GetTaddressTransactions` and `GetTaddressTxids`, lightwalletd checks
+the end block before and after the index and transaction reads, even for
+an empty result. A missing or zero end selects the tip once. If the tip
+changes but the end block survives, lightwalletd verifies the same answer
+at a stable tip within the request deadline. This assumes normal chain
+selection: an identical tip hash brackets an unchanged best chain. Do not
+round-robin requests between nodes, use an independently lagging index,
+or manually invalidate and restore blocks while serving requests. The
+node RPCs provide no snapshot token or separate PQ index watermark.
+
+`pqTransparentSupport` requires the node to accept format-0 Bonsai
+lookups for history, balances and UTXOs. The probe checks method support;
+it cannot detect an index that silently omits matches. The node must
+index each accepted scheme or reject the unsupported address.
+
+Clients should wait for final gRPC success and verify the selected end
+block on their intended chain before recording coverage. Balances and
+UTXOs are live observations, not snapshots at the history end height.
 
 ## Lightwalletd
 
