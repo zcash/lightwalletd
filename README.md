@@ -82,6 +82,11 @@ round-robin requests between nodes, use an independently lagging index,
 or manually invalidate and restore blocks while serving requests. The
 node RPCs provide no snapshot token or separate PQ index watermark.
 
+`pqTransparentSupport` requires the node to accept format-0 Bonsai
+lookups for history, balances and UTXOs. The probe checks method support;
+it cannot detect an index that silently omits matches. The node must
+index each accepted scheme or reject the unsupported address.
+
 Clients should wait for final gRPC success and verify the selected end
 block on their intended chain before recording coverage. Balances and
 UTXOs are live observations, not snapshots at the history end height.

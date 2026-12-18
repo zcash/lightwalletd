@@ -19,19 +19,17 @@ import (
 	"github.com/zcash/lightwalletd/pqaddress"
 )
 
-// pqProbeStub answers getaddressbalance like a node that accepts PQ addresses
-// with the HRP accept, or no PQ address if accept is empty. It records the
-// addresses it was asked about.
+// pqProbeStub accepts PQ addresses with the HRP accept, or none if accept
+// is empty. It records the initial balance probe for each address.
 func pqProbeStub(accept string, asked *[]string) func(context.Context, string, []json.RawMessage) (json.RawMessage, error) {
 	return func(ctx context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
-		if method != "getaddressbalance" {
-			testT.Fatal("unexpected method", method)
-		}
 		var req ZcashdRpcRequestGetaddressbalance
 		if err := json.Unmarshal(params[0], &req); err != nil || len(req.Addresses) != 1 {
-			testT.Fatal("bad getaddressbalance params", string(params[0]))
+			testT.Fatal("bad probe params", string(params[0]))
 		}
-		*asked = append(*asked, req.Addresses[0])
+		if method == "getaddressbalance" {
+			*asked = append(*asked, req.Addresses[0])
+		}
 		hrp, lock, err := pqaddress.Decode(req.Addresses[0])
 		if err != nil || lock != (pqaddress.Lock{Format: 0, Scheme: 1}) {
 			testT.Fatal("the probe address is not the zero-commitment PQ address", req.Addresses[0])
@@ -39,7 +37,34 @@ func pqProbeStub(accept string, asked *[]string) func(context.Context, string, [
 		if hrp != accept {
 			return nil, &btcjson.RPCError{Code: -5, Message: "Invalid address"}
 		}
+		if method == "getaddresstxids" || method == "getaddressutxos" {
+			return json.RawMessage(`[]`), nil
+		}
 		return json.Marshal(ZcashdRpcReplyGetaddressbalance{Balance: 0})
+	}
+}
+
+func TestProbePQSupportRequiresAllAddressRPCs(t *testing.T) {
+	defer resetGlobals()
+	for _, missing := range []string{"getaddresstxids", "getaddressutxos"} {
+		t.Run(missing, func(t *testing.T) {
+			SetPQSupport(pqaddress.HRPMainnet, true)
+			RawRequest = func(_ context.Context, method string, _ []json.RawMessage) (json.RawMessage, error) {
+				if method == missing {
+					return nil, &btcjson.RPCError{Code: btcjson.ErrRPCMethodNotFound.Code, Message: "Method not found"}
+				}
+				if method == "getaddressbalance" {
+					return json.RawMessage(`{"balance":0}`), nil
+				}
+				return json.RawMessage(`[]`), nil
+			}
+			if err := ProbePQSupport(context.Background(), "main"); err != nil {
+				t.Fatal(err)
+			}
+			if _, supported := PQSupport(); supported {
+				t.Fatalf("advertised PQ support without %s", missing)
+			}
+		})
 	}
 }
 
