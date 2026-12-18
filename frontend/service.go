@@ -213,6 +213,19 @@ func (s *lwdStreamer) GetLatestBlock(ctx context.Context, placeholder *walletrpc
 // address-index scan (GHSA-x4m7-3gpp-xc36, finding 2).
 const maxTaddrTxBlockSpan = 10_000_000
 
+func checkHistoryRange(start, end uint64) error {
+	if start > end {
+		return status.Errorf(codes.InvalidArgument,
+			"GetTaddressTransactions: start height %d exceeds end height %d", start, end)
+	}
+	if end-start > maxTaddrTxBlockSpan {
+		return status.Errorf(codes.InvalidArgument,
+			"GetTaddressTransactions: block range too wide (%d blocks, limit %d)",
+			end-start, maxTaddrTxBlockSpan)
+	}
+	return nil
+}
+
 // GetTaddressTransactions is a streaming RPC that returns transactions that
 // have the given transparent address (taddr) as either an input or output.
 func (s *lwdStreamer) GetTaddressTransactions(addressBlockFilter *walletrpc.TransparentAddressBlockFilter, resp walletrpc.CompactTxStreamer_GetTaddressTransactionsServer) error {
@@ -228,11 +241,6 @@ func (s *lwdStreamer) GetTaddressTransactions(addressBlockFilter *walletrpc.Tran
 				"checkAddress: %q: the node does not support PQ addresses", addressBlockFilter.Address)
 		}
 	}
-	var unknownSchemeAddrs []string
-	if isPQ && lock.Scheme != pqBonsaiScheme {
-		unknownSchemeAddrs = []string{address}
-	}
-
 	if addressBlockFilter.Range == nil {
 		return status.Error(codes.InvalidArgument, "GetTaddressTransactions: must specify block range")
 	}
@@ -240,22 +248,34 @@ func (s *lwdStreamer) GetTaddressTransactions(addressBlockFilter *walletrpc.Tran
 		return status.Error(codes.InvalidArgument, "GetTaddressTransactions: must specify a start block height")
 	}
 
-	// End is optional in the protocol. An unset End would make zcashd's
-	// getaddresstxids scan the address index all the way to the current chain
-	// tip, with no upper bound as the chain grows; default it to the current tip
-	// so the scan is always to a concrete, finite height. Bound the span so one
-	// request can't force an arbitrarily large index scan and per-txid fetch
-	// fan-out (GHSA-x4m7-3gpp-xc36, finding 2).
-	start := addressBlockFilter.Range.Start.Height
-	var end uint64
-	// A zero End must be treated as unset, not as a bound: the getaddresstxids
-	// request field carries `json:",omitempty"`, so End=0 is dropped from the
-	// request entirely and zcashd falls back to the open-ended scan this is
-	// meant to prevent.
-	endSpecified := addressBlockFilter.Range.End != nil && addressBlockFilter.Range.End.Height > 0
-	if endSpecified {
-		end = addressBlockFilter.Range.End.Height
-	} else {
+	span := addressBlockFilter.Range
+	if isPQ && (len(span.Start.Hash) != 0 || len(span.End.GetHash()) != 0) {
+		return status.Error(codes.InvalidArgument, "GetTaddressTransactions: PQ history requires heights, not hashes")
+	}
+	start, end := span.Start.Height, span.End.GetHeight()
+	if end != 0 {
+		if err := checkHistoryRange(start, end); err != nil {
+			return err
+		}
+	}
+
+	// Cover the index scan, transaction fan-out and PQ chain checks with
+	// one deadline, even if the tip moves and we have to verify the answer.
+	ctx, cancel := context.WithTimeout(resp.Context(), 30*time.Second)
+	defer cancel()
+	var view pqHistoryView
+	if isPQ {
+		view, err = readPQHistoryView(ctx, end)
+		if err != nil {
+			return err
+		}
+		end = view.end
+		// Genesis has no PQ history. Sending end=0 to the node would
+		// turn this into an open-ended scan.
+		if end == 0 {
+			return nil
+		}
+	} else if end == 0 {
 		info, err := common.GetBlockChainInfo()
 		if err != nil {
 			return status.Errorf(codes.Unavailable,
@@ -263,53 +283,48 @@ func (s *lwdStreamer) GetTaddressTransactions(addressBlockFilter *walletrpc.Tran
 		}
 		end = uint64(info.Blocks)
 	}
-	if start > end {
-		if !endSpecified {
-			return nil
+	if span.End.GetHeight() == 0 {
+		if start > end {
+			return nil // Start is above the selected tip.
 		}
-		return status.Errorf(codes.InvalidArgument,
-			"GetTaddressTransactions: start height %d exceeds end height %d",
-			start, end)
-	}
-	if end-start > maxTaddrTxBlockSpan {
-		return status.Errorf(codes.InvalidArgument,
-			"GetTaddressTransactions: block range too wide (%d blocks, limit %d)",
-			end-start, maxTaddrTxBlockSpan)
+		if err := checkHistoryRange(start, end); err != nil {
+			return err
+		}
 	}
 
-	request := &common.ZcashdRpcRequestGetaddresstxids{
+	request := common.ZcashdRpcRequestGetaddresstxids{
 		Addresses: []string{address},
 		Start:     start,
 		End:       end,
 	}
+	if isPQ {
+		return s.streamPQHistory(ctx, view, request, lock.Scheme, resp.Send)
+	}
+	return s.readAddressHistory(ctx, request, false, 0, resp.Send)
+}
 
+func (s *lwdStreamer) readAddressHistory(ctx context.Context, request common.ZcashdRpcRequestGetaddresstxids, isPQ bool, scheme uint8, send historySender) error {
+	start, end := request.Start, request.End
 	param, err := json.Marshal(request)
 	if err != nil {
 		return status.Errorf(codes.InvalidArgument,
 			"GetTaddressTransactions: error marshalling request: %s", err.Error())
 	}
-	params := []json.RawMessage{param}
 
-	// Bound the total time -- and make the backend calls cancelable -- so a slow
-	// or abandoned scan doesn't hold a lightwalletd goroutine and a zcashd RPC
-	// connection open indefinitely. This deadline covers both the getaddresstxids
-	// index scan and the per-txid getrawtransaction fan-out below.
-	timeout, cancel := context.WithTimeout(resp.Context(), 30*time.Second)
-	defer cancel()
-
-	result, rpcErr := common.RawRequest(timeout, "getaddresstxids", params)
-
-	// For some reason, the error responses are not JSON
+	result, rpcErr := common.RawRequest(ctx, "getaddresstxids", []json.RawMessage{param})
 	if rpcErr != nil {
-		if backendRejectedUnsupportedPQScheme(rpcErr, !isPQ, unknownSchemeAddrs) {
+		if isPQ && scheme != pqBonsaiScheme && backendRejectedUnsupportedPQScheme(rpcErr, false, request.Addresses) {
 			return status.Errorf(codes.Unimplemented,
-				"GetTaddressTransactions: PQ scheme %d is not indexed by this server: %s", lock.Scheme, rpcErr.Error())
+				"GetTaddressTransactions: PQ scheme %d is not indexed by this server: %s", scheme, rpcErr.Error())
 		}
 		return status.Errorf(codes.InvalidArgument,
 			"GetTaddressTransactions: getaddresstxids failed, error: %s", rpcErr.Error())
 	}
 
-	uniqueTxids, err := decodeUniqueTxids(timeout, result, maxTaddrTxids)
+	if isPQ && bytes.Equal(bytes.TrimSpace(result), []byte("null")) {
+		return status.Error(codes.DataLoss, "GetTaddressTransactions: missing PQ index result")
+	}
+	uniqueTxids, err := decodeUniqueTxids(ctx, result, maxTaddrTxids)
 	result = nil
 	if err != nil {
 		return err
@@ -319,7 +334,7 @@ func (s *lwdStreamer) GetTaddressTransactions(addressBlockFilter *walletrpc.Tran
 		// Txid is read as a string, which is in big-endian order. But when converting
 		// to bytes, it should be little-endian
 		txHash := hash32.ToSlice(hash32.Reverse(txidBigEndian))
-		tx, err := s.GetTransaction(timeout, &walletrpc.TxFilter{Hash: txHash})
+		tx, err := s.GetTransaction(ctx, &walletrpc.TxFilter{Hash: txHash})
 		if err != nil {
 			return err
 		}
@@ -331,7 +346,10 @@ func (s *lwdStreamer) GetTaddressTransactions(addressBlockFilter *walletrpc.Tran
 				"GetTaddressTransactions: transaction %s has height %d inconsistent with mined range [%d, %d]; retry request",
 				hash32.Encode(txidBigEndian), tx.Height, start, end)
 		}
-		if err = resp.Send(tx); err != nil {
+		if isPQ && len(tx.Data) == 0 {
+			return status.Error(codes.DataLoss, "GetTaddressTransactions: missing transaction bytes")
+		}
+		if err = send(tx); err != nil {
 			return err
 		}
 	}

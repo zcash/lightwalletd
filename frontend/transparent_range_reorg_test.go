@@ -55,9 +55,8 @@ func TestTransparentTransactionRangeChainChange(t *testing.T) {
 	checkTransparentRangeChainChange(t, address, address)
 }
 
-// Equivalent address strings give equal behaviour. A PQ address, its uppercase
-// form and its form with an expiry item get the same codes and streamed
-// prefixes as the t-address, and the node sees the canonical string.
+// Equivalent PQ address strings give equal behaviour, and the node sees the
+// canonical string.
 func TestTransparentTransactionRangeChainChangePQAddress(t *testing.T) {
 	common.SetPQSupport(pqaddress.HRPRegtest, true)
 	t.Cleanup(func() { common.SetPQSupport("", false) })
@@ -75,6 +74,7 @@ func TestTransparentTransactionRangeChainChangePQAddress(t *testing.T) {
 // checkTransparentRangeChainChange runs the chain-change table for the
 // address a client requests; forwarded is the address the node must see.
 func checkTransparentRangeChainChange(t *testing.T, requested, forwarded string) {
+	isPQ := forwarded == pqAddrRegtest
 	const (
 		start     = uint64(419200)
 		end       = uint64(419210)
@@ -133,6 +133,16 @@ func checkTransparentRangeChainChange(t *testing.T, requested, forwarded string)
 					var steps []transparentRangeRPCStep
 					if tc.omitEnd {
 						concreteEnd = tc.tip
+					}
+					var checks []transparentRangeRPCStep
+					if isPQ && (!tc.skipIndex || tc.omitEnd) {
+						hash := strings.Repeat("aa", 32)
+						checks = []transparentRangeRPCStep{
+							{method: "getblockchaininfo", result: map[string]any{"blocks": concreteEnd, "bestblockhash": hash}},
+							{method: "getblockhash", result: hash},
+						}
+						steps = append(steps, checks...)
+					} else if tc.omitEnd {
 						steps = append(steps, transparentRangeRPCStep{method: "getblockchaininfo", result: map[string]any{"blocks": tc.tip}})
 					}
 					ids := make([]string, len(tc.txs))
@@ -160,44 +170,16 @@ func checkTransparentRangeChainChange(t *testing.T, requested, forwarded string)
 						}
 						steps = append(steps, txStep)
 					}
+					if !tc.skipIndex && tc.wantCode == codes.OK {
+						steps = append(steps, checks...)
+					}
 					verifyBackend := transparentRangeBackend(t, forwarded, tc.start, concreteEnd, steps)
-					client := transparentRangeGRPCClient(t)
-					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer cancel()
 					span := &walletrpc.BlockRange{Start: &walletrpc.BlockID{Height: tc.start}}
 					if !tc.omitEnd {
 						span.End = &walletrpc.BlockID{Height: tc.end}
 					}
 					filter := &walletrpc.TransparentAddressBlockFilter{Address: requested, Range: span}
-					var stream interface {
-						Recv() (*walletrpc.RawTransaction, error)
-					}
-					var err error
-					if method == "GetTaddressTransactions" {
-						stream, err = client.GetTaddressTransactions(ctx, filter)
-					} else {
-						stream, err = client.GetTaddressTxids(ctx, filter)
-					}
-					if err != nil {
-						t.Fatal(err)
-					}
-					var got []*walletrpc.RawTransaction
-					var terminal error
-					for {
-						tx, recvErr := stream.Recv()
-						if recvErr != nil {
-							terminal = recvErr
-							break
-						}
-						got = append(got, tx)
-					}
-					gotCode := status.Code(terminal)
-					if terminal == io.EOF {
-						gotCode = codes.OK
-					}
-					if gotCode != tc.wantCode {
-						t.Errorf("final status = %s (%v), want %s", gotCode, terminal, tc.wantCode)
-					}
+					got := receiveHistory(t, method, filter, tc.wantCode)
 					if len(got) != len(tc.want) {
 						heights := make([]uint64, len(got))
 						for i, tx := range got {
@@ -217,6 +199,119 @@ func checkTransparentRangeChainChange(t *testing.T, requested, forwarded string)
 				})
 			}
 		})
+	}
+}
+
+func TestPQHistoryCoverage(t *testing.T) {
+	common.SetPQSupport(pqaddress.HRPRegtest, true)
+	t.Cleanup(func() { common.SetPQSupport("", false) })
+
+	// Synthetic v7 spend of output 2 of an older transaction (txid bytes
+	// 00..1f in protocol order), with no PQ outputs in the queried block.
+	const spendHex = "0700008020a38787feffffff640000000001000030000001" +
+		"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" +
+		"02000000ffffffff000000000000"
+	id := strings.Repeat("ab", 32)
+	tx, err := parseMempoolTx(id, json.RawMessage(`"`+spendHex+`"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := tx.ToCompact(1); len(c.PqVin) != 1 || c.PqVin[0].PrevoutIndex != 2 || len(c.PqVout) != 0 {
+		t.Fatal("expected a spend-only fixture")
+	}
+
+	type step = transparentRangeRPCStep
+	a, b := strings.Repeat("aa", 32), strings.Repeat("bb", 32)
+	tip := func(height int, hash string) step {
+		return step{method: "getblockchaininfo", result: map[string]any{"blocks": height, "bestblockhash": hash}}
+	}
+	at100 := tip(100, a)
+	advanced := tip(101, b)
+	fork := tip(101, strings.Repeat("cc", 32))
+	block := step{method: "getblockhash", result: a}
+	replaced := step{method: "getblockhash", result: b}
+	behind := step{method: "getblockhash", rpcErr: map[string]any{"code": -8, "message": "height above indexed tip"}}
+	empty := step{method: "getaddresstxids", result: []string{}}
+	ids := step{method: "getaddresstxids", result: []string{id, strings.ToUpper(id)}}
+	spend := step{method: "getrawtransaction", txid: id, result: map[string]any{"hex": spendHex, "height": 100}}
+	explicit := &walletrpc.BlockID{Height: 100}
+	zero := &walletrpc.BlockID{}
+
+	for _, method := range []string{"GetTaddressTransactions", "GetTaddressTxids"} {
+		for _, tc := range []struct {
+			name  string
+			start uint64
+			end   *walletrpc.BlockID
+			steps []step
+			rows  int
+			code  codes.Code
+		}{
+			{"future end", 99, explicit, []step{tip(99, a)}, 0, codes.Unavailable},
+			{"entire range in future", 100, explicit, []step{tip(99, a)}, 0, codes.Unavailable},
+			{"lagging index", 99, explicit, []step{at100, behind}, 0, codes.Unavailable},
+			{"lagging index default", 99, nil, []step{at100, behind}, 0, codes.Unavailable},
+			{"lagging index zero", 99, zero, []step{at100, behind}, 0, codes.Unavailable},
+			{"above default tip", 101, zero, []step{at100, block}, 0, codes.OK},
+			{"missing tip height", 99, nil, []step{{method: "getblockchaininfo", result: map[string]any{"bestblockhash": a}}}, 0, codes.DataLoss},
+			{"missing hash", 99, explicit, []step{at100, {method: "getblockhash"}}, 0, codes.DataLoss},
+			{"missing index result", 99, explicit, []step{at100, block, {method: "getaddresstxids"}}, 0, codes.DataLoss},
+			{"stable empty", 99, explicit, []step{advanced, block, empty, advanced, block}, 0, codes.OK},
+			{"empty then lost end", 99, explicit, []step{at100, block, empty, at100, behind}, 0, codes.Unavailable},
+			{"empty then reorg", 99, explicit, []step{at100, block, empty, tip(100, b), replaced}, 0, codes.Aborted},
+			{"reorg during tip selection", 99, nil, []step{at100, replaced}, 0, codes.Aborted},
+			{"reorg after row", 100, explicit, []step{at100, block, ids, spend, tip(100, b), replaced}, 1, codes.Aborted},
+			{"duplicate spend only", 100, explicit, []step{advanced, block, ids, spend, advanced, block}, 1, codes.OK},
+			{"extension default", 100, nil, []step{at100, block, ids, spend, advanced, block, ids, spend, advanced, block}, 1, codes.OK},
+			{"extension zero", 100, zero, []step{at100, block, empty, advanced, block, empty, advanced, block}, 0, codes.OK},
+			{"reorg above end", 100, explicit, []step{advanced, block, empty, fork, block, empty, fork, block}, 0, codes.OK},
+			{"temporary fork omitted spend", 100, explicit, []step{at100, block, empty, advanced, block, ids, spend}, 0, codes.Aborted},
+			{"missing bytes", 100, explicit, []step{at100, block, ids, {method: "getrawtransaction", txid: id, result: map[string]any{"height": 100}}}, 0, codes.DataLoss},
+			{"hash selector", 99, &walletrpc.BlockID{Hash: []byte{1}}, nil, 0, codes.InvalidArgument},
+		} {
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
+				verify := transparentRangeBackend(t, pqAddrRegtest, tc.start, 100, tc.steps)
+				filter := &walletrpc.TransparentAddressBlockFilter{Address: pqAddrRegtest,
+					Range: &walletrpc.BlockRange{Start: &walletrpc.BlockID{Height: tc.start}, End: tc.end}}
+				got := receiveHistory(t, method, filter, tc.code)
+				if len(got) != tc.rows || (tc.rows == 1 && (got[0].Height != 100 || hex.EncodeToString(got[0].Data) != spendHex)) {
+					t.Errorf("got %v, want %d spend-only rows", got, tc.rows)
+				}
+				verify()
+			})
+		}
+	}
+}
+
+func receiveHistory(t *testing.T, method string, filter *walletrpc.TransparentAddressBlockFilter, wantCode codes.Code) []*walletrpc.RawTransaction {
+	t.Helper()
+	client := transparentRangeGRPCClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var stream grpc.ServerStreamingClient[walletrpc.RawTransaction]
+	var err error
+	if method == "GetTaddressTransactions" {
+		stream, err = client.GetTaddressTransactions(ctx, filter)
+	} else {
+		stream, err = client.GetTaddressTxids(ctx, filter)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []*walletrpc.RawTransaction
+	for {
+		tx, err := stream.Recv()
+		if err == nil {
+			got = append(got, tx)
+			continue
+		}
+		code := status.Code(err)
+		if err == io.EOF {
+			code = codes.OK
+		}
+		if code != wantCode {
+			t.Errorf("final status = %s (%v), want %s", code, err, wantCode)
+		}
+		return got
 	}
 }
 
@@ -252,6 +347,10 @@ func transparentRangeBackend(t *testing.T, address string, start, end uint64, st
 				case "getblockchaininfo":
 					if len(req.Params) != 0 {
 						checkErr = fmt.Errorf("unexpected getblockchaininfo parameters %s", req.Params)
+					}
+				case "getblockhash":
+					if len(req.Params) != 1 || string(req.Params[0]) != fmt.Sprint(end) {
+						checkErr = fmt.Errorf("getblockhash parameters %s, want height %d", req.Params, end)
 					}
 				case "getaddresstxids":
 					var filter struct {
