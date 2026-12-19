@@ -884,6 +884,14 @@ func (tx *Transaction) ParseFromSlice(data []byte) ([]byte, error) {
 	tx.rawTransaction = parsed.rawTransaction
 	tx.rawBytes = parsed.rawBytes
 
+	if tx.isZip225V5() {
+		txid, err := computeV5TxID(tx.rawBytes)
+		if err != nil {
+			return nil, fmt.Errorf("error computing v5 txid: %w", err)
+		}
+		tx.txID = txid
+	}
+
 	return []byte(s), nil
 }
 
