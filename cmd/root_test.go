@@ -343,6 +343,24 @@ func TestEnsureLogFile(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "--log-file") {
 		t.Errorf("directory as log file: want an error naming --log-file, got %v", err)
 	}
+
+	if os.Geteuid() != 0 {
+		readOnly := filepath.Join(dir, "readonly.log")
+		if err := os.WriteFile(readOnly, []byte("existing\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(readOnly, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(readOnly, 0o644)
+		})
+		err = ensureLogFile(readOnly)
+		if err == nil || !strings.Contains(err.Error(), "--log-file") ||
+			!strings.Contains(err.Error(), "readonly.log") {
+			t.Errorf("read-only existing log file: want an error naming the path and --log-file, got %v", err)
+		}
+	}
 }
 
 func TestCreateDataDirs(t *testing.T) {

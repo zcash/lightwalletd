@@ -113,20 +113,19 @@ func fileExists(filename string) bool {
 	return !info.IsDir()
 }
 
-// ensureLogFile creates the log file if it does not exist yet, so that a bad
-// --log-file is reported before startup, with the reason and the flag to
-// change. An empty path means no log file (startServer then logs to stderr).
+// ensureLogFile creates the log file if it does not exist yet and verifies it
+// can be opened for appending, so that a bad or unwritable --log-file is
+// reported before startup, with the reason and the flag to change. An empty
+// path means no log file (startServer then logs to stderr).
 func ensureLogFile(path string) error {
-	if path == "" || fileExists(path) {
+	if path == "" {
 		return nil
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0666)
-	if err != nil && !os.IsExist(err) {
-		return fmt.Errorf("cannot create log file %q (%v); set --log-file to a writable file path", path, err)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return fmt.Errorf("cannot open log file %q (%v); set --log-file to a writable file path", path, err)
 	}
-	if f != nil {
-		f.Close()
-	}
+	f.Close()
 	if !fileExists(path) {
 		return fmt.Errorf("log file %q is not a regular file; set --log-file to a writable file path", path)
 	}
@@ -230,7 +229,7 @@ func startServer(opts *common.Options) error {
 			common.Log.WithFields(logrus.Fields{
 				"error": err,
 				"path":  opts.LogFile,
-			}).Fatal("couldn't open log file")
+			}).Fatal("couldn't open log file; set --log-file to a writable file path")
 		}
 		defer output.Close()
 		logger.SetOutput(output)
