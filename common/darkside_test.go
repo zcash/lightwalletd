@@ -372,11 +372,24 @@ func TestDarksideSetTxID(t *testing.T) {
 		t.Fatal(err)
 	}
 	param, _ := json.Marshal(hex.EncodeToString(unknownRaw))
-	if _, err := darksideRawRequest("sendrawtransaction", []json.RawMessage{param}); err == nil {
-		t.Error("sendrawtransaction accepted a v7 transaction without a txid")
-	}
+	_, err := darksideRawRequest("sendrawtransaction", []json.RawMessage{param})
+	wantNoTxIDError(t, "sendrawtransaction", err)
 	if len(state.incomingTransactions) != 0 {
 		t.Errorf("sendrawtransaction kept %d transactions", len(state.incomingTransactions))
+	}
+}
+
+// wantNoTxIDError fails the test unless err is the error darksideSetTxID
+// returns for a v7 transaction whose txid cannot be computed. Checking only
+// that some error came back would also pass if that error were dropped and the
+// request failed later for another reason, such as not finding a transaction.
+func wantNoTxIDError(t *testing.T, what string, err error) {
+	t.Helper()
+	const want = "cannot compute the txid of a v7 transaction"
+	if err == nil {
+		t.Errorf("%s: no error", what)
+	} else if !strings.Contains(err.Error(), want) {
+		t.Errorf("%s: error %q, want one containing %q", what, err, want)
 	}
 }
 
@@ -428,41 +441,52 @@ func TestDarksideRefusesV7WithoutTxID(t *testing.T) {
 
 	// Every way in refuses it.
 	reset()
-	if err := DarksideStageTransaction(101, badTx); err == nil {
-		t.Error("StageTransactions accepted the transaction")
-	}
-	if err := DarksideStageBlockStream(hex.EncodeToString(badBlock)); err == nil {
-		t.Error("StageBlocksStream accepted the block")
-	}
-	if err := DarksideAddAddressTransaction(&walletrpc.DarksideAddressTransaction{
-		Address: "t1x", Data: badTx, Height: 101,
-	}); err == nil {
-		t.Error("AddAddressTransaction accepted the transaction")
-	}
+	wantNoTxIDError(t, "StageTransactions", DarksideStageTransaction(101, badTx))
+	wantNoTxIDError(t, "StageBlocksStream",
+		DarksideStageBlockStream(hex.EncodeToString(badBlock)))
+	wantNoTxIDError(t, "AddAddressTransaction",
+		DarksideAddAddressTransaction(&walletrpc.DarksideAddressTransaction{
+			Address: "t1x", Data: badTx, Height: 101,
+		}))
 	if len(state.stagedTransactions) != 0 || len(state.stagedBlocks) != 0 ||
 		len(state.getAddressTransactions) != 0 {
 		t.Error("a refused transaction or block was kept")
 	}
 
-	// If it is already in the state, the requests that read it fail.
-	state.latestHeight = 100
-	state.activeBlocks = []*activeBlock{{bytes: badBlock}}
-	if err := request("getblock", `"100"`, `1`); err == nil {
-		t.Error("getblock gave txids for the block")
-	}
-	if err := request("getrawtransaction", `"`+strings.Repeat("00", 32)+`"`, `1`); err == nil {
-		t.Error("getrawtransaction searched past the block")
-	}
-	reset()
-	state.stagedTransactions = []stagedTx{{height: 101, bytes: badTx}}
-	if err := request("getrawmempool"); err == nil {
-		t.Error("getrawmempool gave a txid for the transaction")
-	}
-	reset()
-	state.getAddressTransactions = []*walletrpc.DarksideAddressTransaction{
-		{Address: "t1x", Data: badTx, Height: 101},
-	}
-	if err := request("getaddresstxids", `{"addresses":["t1x"],"start":0}`); err == nil {
-		t.Error("getaddresstxids gave a txid for the transaction")
+	// If it is already in the state, the requests that read it fail. Each
+	// place getrawtransaction searches is checked on its own, with a txid
+	// that is not there, so the search reaches the bad transaction.
+	missingTxid := `"` + strings.Repeat("11", 32) + `"`
+	for _, place := range []struct {
+		name string
+		put  func()
+	}{
+		{"active block", func() {
+			state.latestHeight = 100
+			state.activeBlocks = []*activeBlock{{bytes: badBlock}}
+		}},
+		{"staged block", func() { state.stagedBlocks = [][]byte{badBlock} }},
+		{"staged transaction", func() {
+			state.stagedTransactions = []stagedTx{{height: 101, bytes: badTx}}
+		}},
+		{"address transaction", func() {
+			state.getAddressTransactions = []*walletrpc.DarksideAddressTransaction{
+				{Address: "t1x", Data: badTx, Height: 101},
+			}
+		}},
+	} {
+		reset()
+		place.put()
+		wantNoTxIDError(t, "getrawtransaction, "+place.name,
+			request("getrawtransaction", missingTxid, `1`))
+		switch place.name {
+		case "active block":
+			wantNoTxIDError(t, "getblock", request("getblock", `"100"`, `1`))
+		case "staged block", "staged transaction":
+			wantNoTxIDError(t, "getrawmempool, "+place.name, request("getrawmempool"))
+		case "address transaction":
+			wantNoTxIDError(t, "getaddresstxids",
+				request("getaddresstxids", `{"addresses":["t1x"],"start":0}`))
+		}
 	}
 }
