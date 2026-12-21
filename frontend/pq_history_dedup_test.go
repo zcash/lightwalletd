@@ -21,6 +21,15 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// stablePQChain supplies the chain checks for tests of the index and
+// transaction replies. The range tests separately exercise tip changes.
+func stablePQChain(method string) (json.RawMessage, error) {
+	if method == "getblockhash" {
+		return json.Marshal(strings.Repeat("ab", 32))
+	}
+	return json.Marshal(common.ZcashdRpcReplyGetblockchaininfo{Blocks: 300, BestBlockHash: strings.Repeat("cd", 32)})
+}
+
 func TestTaddressHistoryDeduplication(t *testing.T) {
 	testT = t
 	defer resetGlobals()
@@ -130,6 +139,8 @@ func TestTaddressHistoryDeduplication(t *testing.T) {
 				var fetched []string
 				common.RawRequest = func(_ context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
 					switch method {
+					case "getblockchaininfo", "getblockhash":
+						return stablePQChain(method)
 					case "getaddresstxids":
 						return json.Marshal(tc.txids)
 					case "getrawtransaction":
@@ -214,6 +225,9 @@ func TestTaddressHistoryBoundsAndCancellation(t *testing.T) {
 
 		fetches := 0
 		common.RawRequest = func(_ context.Context, method string, _ []json.RawMessage) (json.RawMessage, error) {
+			if method == "getblockchaininfo" || method == "getblockhash" {
+				return stablePQChain(method)
+			}
 			if method == "getaddresstxids" {
 				return json.Marshal([]string{txidA, txidA, txidA, txidA})
 			}
@@ -245,6 +259,8 @@ func TestTaddressHistoryBoundsAndCancellation(t *testing.T) {
 
 		common.RawRequest = func(_ context.Context, method string, _ []json.RawMessage) (json.RawMessage, error) {
 			switch method {
+			case "getblockchaininfo", "getblockhash":
+				return stablePQChain(method)
 			case "getaddresstxids":
 				return json.Marshal([]string{txidA, txidB, txidA})
 			case "getrawtransaction":
@@ -275,6 +291,9 @@ func TestTaddressHistoryBoundsAndCancellation(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		fetches := 0
 		common.RawRequest = func(_ context.Context, method string, _ []json.RawMessage) (json.RawMessage, error) {
+			if method == "getblockchaininfo" || method == "getblockhash" {
+				return stablePQChain(method)
+			}
 			if method == "getaddresstxids" {
 				// Simulate client cancellation arriving just as the backend reply finishes.
 				cancel()

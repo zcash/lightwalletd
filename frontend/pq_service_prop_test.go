@@ -729,6 +729,8 @@ func TestPropTaddressTransactionsReorgBounds(t *testing.T) {
 
 		common.RawRequest = func(_ context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
 			switch method {
+			case "getblockhash":
+				return json.Marshal(strings.Repeat("bb", 32))
 			case "getblockchaininfo":
 				return json.Marshal(&common.ZcashdRpcReplyGetblockchaininfo{
 					Blocks:        tip,

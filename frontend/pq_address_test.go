@@ -247,6 +247,8 @@ func TestBalanceAndTransactionsAcceptPQAddress(t *testing.T) {
 	var forwarded []string
 	common.RawRequest = func(ctx context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
 		switch method {
+		case "getblockchaininfo", "getblockhash":
+			return stablePQChain(method)
 		case "getaddressbalance":
 			var req common.ZcashdRpcRequestGetaddressbalance
 			if err := json.Unmarshal(params[0], &req); err != nil {
@@ -644,6 +646,8 @@ func TestUnknownFormat0PQSchemeHandling(t *testing.T) {
 	t.Run("indexed_by_backend_succeeds_and_preserves_scheme", func(t *testing.T) {
 		common.RawRequest = func(_ context.Context, method string, _ []json.RawMessage) (json.RawMessage, error) {
 			switch method {
+			case "getblockchaininfo", "getblockhash":
+				return stablePQChain(method)
 			case "getaddressbalance":
 				return json.Marshal(common.ZcashdRpcReplyGetaddressbalance{Balance: 4200})
 			case "getaddresstxids":
@@ -690,7 +694,10 @@ func TestUnknownFormat0PQSchemeHandling(t *testing.T) {
 	})
 
 	t.Run("unindexed_by_backend_returns_unimplemented_not_invalid_argument", func(t *testing.T) {
-		common.RawRequest = func(context.Context, string, []json.RawMessage) (json.RawMessage, error) {
+		common.RawRequest = func(_ context.Context, method string, _ []json.RawMessage) (json.RawMessage, error) {
+			if method == "getblockchaininfo" || method == "getblockhash" {
+				return stablePQChain(method)
+			}
 			return nil, &btcjson.RPCError{Code: btcjson.ErrRPCInvalidAddressOrKey, Message: "Invalid address"}
 		}
 

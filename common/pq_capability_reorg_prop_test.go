@@ -186,7 +186,7 @@ func TestPropPQSupportAndChainNaming(t *testing.T) {
 		var seenAddrs []string
 		var probeErr error
 		RawRequest = func(_ context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
-			if method != "getaddressbalance" {
+			if method != "getaddressbalance" && method != "getaddresstxids" && method != "getaddressutxos" {
 				err := fmt.Errorf("unexpected method %s", method)
 				if probeErr == nil {
 					probeErr = err
@@ -219,6 +219,9 @@ func TestPropPQSupportAndChainNaming(t *testing.T) {
 			}
 			switch mode {
 			case 0:
+				if method != "getaddressbalance" {
+					return json.RawMessage(`[]`), nil
+				}
 				return json.RawMessage(`{"balance":0}`), nil
 			case 1:
 				return nil, &btcjson.RPCError{Code: btcjson.ErrRPCInvalidAddressOrKey, Message: "unsupported"}
@@ -235,9 +238,13 @@ func TestPropPQSupportAndChainNaming(t *testing.T) {
 		if probeErr != nil {
 			t.Fatalf("PROPTEST_SEED=%#x iter=%d chain=%s: %v", baseSeed, iter, c.name, probeErr)
 		}
-		if len(seenAddrs) != 1 {
-			t.Fatalf("PROPTEST_SEED=%#x iter=%d chain=%s: expected 1 probe address, got %d (%v)",
-				baseSeed, iter, c.name, len(seenAddrs), seenAddrs)
+		wantCalls := 1
+		if mode == 0 {
+			wantCalls = 3
+		}
+		if len(seenAddrs) != wantCalls {
+			t.Fatalf("PROPTEST_SEED=%#x iter=%d chain=%s: expected %d probes, got %d (%v)",
+				baseSeed, iter, c.name, wantCalls, len(seenAddrs), seenAddrs)
 		}
 		gotHRP, gotSupported := PQSupport()
 

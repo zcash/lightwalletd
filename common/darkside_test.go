@@ -65,6 +65,7 @@ func TestSetPrevhashChainConsistency(t *testing.T) {
 
 	// Run setPrevhash to link the chain.
 	setPrevhash()
+	state.latestHeight = 104
 
 	// for each block after the first, its prevhash field
 	// must equal the hash of the preceding block (both computed from
@@ -88,6 +89,14 @@ func TestSetPrevhashChainConsistency(t *testing.T) {
 			}
 		}
 		prevHash = block.GetEncodableHash()
+		height, _ := json.Marshal(state.startHeight + i)
+		got, err := darksideRawRequest("getblockhash", []json.RawMessage{height})
+		if err != nil || string(got) != `"`+block.GetDisplayHashString()+`"` {
+			t.Fatalf("getblockhash(%s) = %s, %v; want %s", height, got, err, block.GetDisplayHashString())
+		}
+	}
+	if _, err := darksideRawRequest("getblockhash", []json.RawMessage{json.RawMessage("105")}); err == nil {
+		t.Fatal("getblockhash accepted a height above the tip")
 	}
 }
 
