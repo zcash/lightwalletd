@@ -46,6 +46,8 @@ The RPC server is disabled unless `listen_addr` is set; by convention, use port 
 
 `zebrad` can be configured to run `Mainnet` or `Testnet` (the `network` section of `zebrad.toml`). If you stop `zebrad` and restart it on a different network, you must also stop and restart lightwalletd.
 
+lightwalletd also supports [Zakura](https://github.com/zakura-core/zakura), a Zcash full node forked from Zebra. lightwalletd recognizes it from the `/Zakura:` token in the node's subversion string and treats it like `zebrad` (see the backend check in [`cmd/root.go`](cmd/root.go)).
+
 Lightwalletd uses the following node RPCs:
 - `getinfo`
 - `getblockchaininfo`
