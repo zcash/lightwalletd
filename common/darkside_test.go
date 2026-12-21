@@ -332,7 +332,23 @@ func TestDarksideSetTxID(t *testing.T) {
 		return sha256.Sum256(digest[:])
 	}
 
-	v5Raw := firstVector("../testdata/tx_v5.json", 0)[0]
+	v5 := firstVector("../testdata/tx_v5.json", 0, 1) // tx, txid (display order)
+	// The first ZIP 243 test vector is a v4 transaction, whose txid is the
+	// SHA256d of its encoding.
+	v4Data, readErr := os.ReadFile("../testdata/zip243_raw_tx")
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	var v4Raw []byte
+	for _, line := range strings.Split(string(v4Data), "\n") {
+		if line != "" && !strings.HasPrefix(line, "#") {
+			v4Raw, readErr = hex.DecodeString(line)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			break
+		}
+	}
 	v7 := firstVector("../testdata/zip_0248_tx.json", 2, 3) // tx, txid
 	// A v7 transaction with an empty effecting bundle of unknown type 99,
 	// which the parser skips but whose effects digest is unknown.
@@ -351,7 +367,8 @@ func TestDarksideSetTxID(t *testing.T) {
 		raw  []byte
 		want hash32.T
 	}{
-		{"v5", v5Raw, sha256d(v5Raw)},
+		{"v4", v4Raw, sha256d(v4Raw)},
+		{"v5", v5[0], hash32.Reverse(hash32.FromSlice(v5[1]))},
 		{"v7", v7[0], hash32.FromSlice(v7[1])},
 	} {
 		tx := parse(tt.name, tt.raw)

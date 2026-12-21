@@ -123,10 +123,10 @@ type darksideProtocolSubtreeRoots struct {
 var DarksideEnabled bool
 
 // darksideSetTxID sets the txid of tx. A v7 transaction gets its ZIP 248
-// txid; if that cannot be computed, the txid is left unset and an error is
-// returned, so the caller must reject the transaction. Other transactions get
-// SHA256d of their encoding, which is correct for v4 and earlier but not for
-// v5 or v6.
+// txid and a v5 transaction its ZIP 244 txid; if that cannot be computed, the
+// txid is left unset and an error is returned, so the caller must reject the
+// transaction. Other transactions get SHA256d of their encoding, which is
+// correct for v4 and earlier but not for v6.
 func darksideSetTxID(tx *parser.Transaction) error {
 	txid, err := tx.ZIP248TxID()
 	if err == nil {
@@ -135,6 +135,14 @@ func darksideSetTxID(tx *parser.Transaction) error {
 	}
 	if !errors.Is(err, parser.ErrNotV7) {
 		return fmt.Errorf("darkside: cannot compute the txid of a v7 transaction: %w", err)
+	}
+	txid, err = tx.ZIP244TxID()
+	if err == nil {
+		tx.SetTxID(txid)
+		return nil
+	}
+	if !errors.Is(err, parser.ErrNotV5) {
+		return fmt.Errorf("darkside: cannot compute the txid of a v5 transaction: %w", err)
 	}
 	digest := sha256.Sum256(tx.Bytes())
 	digest = sha256.Sum256(digest[:])
