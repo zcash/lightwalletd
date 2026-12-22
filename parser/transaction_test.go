@@ -86,9 +86,16 @@ func TestV5TransactionParser(t *testing.T) {
 		if len(rest) != 0 {
 			t.Fatalf("Test did not consume entire buffer, %d remaining", len(rest))
 		}
-		// Currently, we can't check the txid because we get that from
-		// zcashd (getblock rpc) rather than computing it ourselves.
-		// https://github.com/zcash/lightwalletd/issues/392
+		// Production takes txids from the backing node; ZIP244TxID
+		// computes them locally (issue #392).
+		txid, err := tx.ZIP244TxID()
+		if err != nil {
+			t.Fatalf("ZIP244TxID: %v", err)
+		}
+		tx.SetTxID(txid)
+		if got := tx.GetDisplayHashString(); got != txtestdata.Txid {
+			t.Fatalf("txid mismatch: got %s, want %s", got, txtestdata.Txid)
+		}
 		if tx.version != uint32(txtestdata.Version) {
 			t.Fatal("version miscompare")
 		}
