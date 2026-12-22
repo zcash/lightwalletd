@@ -587,3 +587,20 @@ func TestString_ReadScriptInt64(t *testing.T) {
 		}
 	}
 }
+
+func TestNegativeLengthDoesNotPanic(t *testing.T) {
+	s := String([]byte{1, 2, 3, 4})
+	if s.Skip(-1) {
+		t.Fatal("Skip(-1) should return false")
+	}
+	if len(s) != 4 {
+		t.Fatalf("Skip(-1) modified slice length: got %d, want 4", len(s))
+	}
+	var out []byte
+	if s.ReadBytes(&out, -1) {
+		t.Fatal("ReadBytes(-1) should return false")
+	}
+	if len(s) != 4 {
+		t.Fatalf("ReadBytes(-1) modified slice length: got %d, want 4", len(s))
+	}
+}
