@@ -222,7 +222,7 @@ func serverOptions(opts *common.Options) []grpc.ServerOption {
 }
 
 // detectBackend returns the backend node's name, given its subversion string, or
-// "" if it isn't one we recognize. Zakura is checked first because it can also
+// "unknown" if it isn't one we recognize. Zakura is checked first because it can also
 // carry another node's token, such as "/Zakura:x.y.z/MagicBean:6.3.0/".
 func detectBackend(subver string) string {
 	switch {
@@ -233,7 +233,7 @@ func detectBackend(subver string) string {
 	case strings.Contains(subver, "/MagicBean:"):
 		return "zcashd"
 	}
-	return ""
+	return "unknown"
 }
 
 func startServer(opts *common.Options) error {
@@ -355,9 +355,6 @@ func startServer(opts *common.Options) error {
 		subver := getLightdInfo.ZcashdSubversion
 		backend := detectBackend(subver)
 		common.NodeName = backend
-		if backend == "" {
-			common.NodeName = "unknown" // only with --no-backend-check
-		}
 
 		// Verify that the backend is one we know how to talk to and, for
 		// zcashd, that the required experimental features are enabled.

@@ -424,10 +424,10 @@ func TestDetectBackend(t *testing.T) {
 		{"zakura advertising zcashd compat", "/Zakura:0.1.0/MagicBean:6.3.0/", "zakura"},
 		{"zakura advertising zebra compat", "/Zakura:0.1.0/Zebra:2.1.0/", "zakura"},
 
-		{"empty", "", ""},
-		{"unknown node", "/SomeOtherNode:1.0.0/", ""},
-		{"name without the BIP 14 colon", "Zakura", ""},
-		{"bare MagicBean, no slash-colon form", "MagicBean", ""},
+		{"empty", "", "unknown"},
+		{"unknown node", "/SomeOtherNode:1.0.0/", "unknown"},
+		{"name without the BIP 14 colon", "Zakura", "unknown"},
+		{"bare MagicBean, no slash-colon form", "MagicBean", "unknown"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
