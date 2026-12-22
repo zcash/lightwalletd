@@ -368,7 +368,11 @@ func parseV7Inputs(s *bytestring.String, label string) ([]txIn, error) {
 		if !s.ReadBytes(&hash, 32) {
 			return nil, fmt.Errorf("could not read %s prevout_hash", label)
 		}
-		in.PrevTxHash = hash32.FromSlice(hash)
+		prevTxHash, err := hash32.FromSlice(hash)
+		if err != nil {
+			return nil, fmt.Errorf("could not convert %s prevout_hash: %w", label, err)
+		}
+		in.PrevTxHash = prevTxHash
 		if !s.ReadUint32(&in.PrevTxOutIndex) {
 			return nil, fmt.Errorf("could not read %s prevout_index", label)
 		}

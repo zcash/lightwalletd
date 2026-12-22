@@ -111,6 +111,22 @@ func TestCacheRecoveryAfterReorgAndReAddPreservesAllBlocks(t *testing.T) {
 	}
 }
 
+// A block whose hash isn't 32 bytes must not reach the db files.
+func TestCacheAddRejectsBadHashLength(t *testing.T) {
+	cacheRecoveryTestLogger(t)
+	cache, _, blocks := cacheRecoveryTestCache(t, 0)
+
+	bad := proto.Clone(blocks[5]).(*walletrpc.CompactBlock)
+	bad.Height = 6
+	bad.Hash = bad.Hash[:31]
+	if err := cache.Add(6, bad); err == nil {
+		t.Fatal("Add accepted a 31-byte block hash")
+	}
+	if got := cache.GetNextHeight(); got != 6 {
+		t.Fatalf("rejected block changed the next height to %d, want 6", got)
+	}
+}
+
 func cacheRecoveryTestLogger(t *testing.T) {
 	t.Helper()
 	old := Log

@@ -98,7 +98,7 @@ func (tx *Transaction) ZIP248TxID() (hash32.T, error) {
 		zip248Digest("ZTxIdHeadersH_v7", common),
 		zip248Digest("ZTxIdVPDeltaHash", deltas),
 		effectsBundles.Sum(nil))
-	return hash32.FromSlice(txid), nil
+	return hash32.FromSlice(txid)
 }
 
 // v7BundleEffectsDigest returns the bundle_effects_digest of an mEffectBundles

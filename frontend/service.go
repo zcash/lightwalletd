@@ -707,12 +707,13 @@ func (s *lwdStreamer) GetLatestTreeState(ctx context.Context, in *walletrpc.Empt
 func (s *lwdStreamer) GetTransaction(ctx context.Context, txf *walletrpc.TxFilter) (*walletrpc.RawTransaction, error) {
 	common.Log.Debugf("gRPC GetTransaction(%+v)\n", txf)
 	if txf.Hash != nil {
-		if len(txf.Hash) != 32 {
+		txid, err := hash32.FromSlice(txf.Hash)
+		if err != nil {
 			return nil, status.Errorf(codes.InvalidArgument,
 				"GetTransaction: transaction ID has invalid length: %d", len(txf.Hash))
 		}
 		// Convert from little endian to big endian.
-		txidHex := hash32.Encode(hash32.Reverse(hash32.FromSlice(txf.Hash)))
+		txidHex := hash32.Encode(hash32.Reverse(txid))
 		txidJSON, err := json.Marshal(txidHex)
 		if err != nil {
 			return nil, status.Errorf(codes.InvalidArgument,
@@ -1495,9 +1496,14 @@ func (s *lwdStreamer) GetSubtreeRoots(arg *walletrpc.GetSubtreeRootsArg, resp wa
 			return status.Errorf(codes.Internal,
 				"GetSubtreeRoots: failed to decode subtree.Root %s, error: %s", subtree.Root, err.Error())
 		}
+		blockHash, err := hash32.ReverseSlice(block.Hash)
+		if err != nil {
+			return status.Errorf(codes.Internal,
+				"GetSubtreeRoots: bad block hash at height %d, error: %s", block.Height, err.Error())
+		}
 		r := walletrpc.SubtreeRoot{
 			RootHash:              roothash,
-			CompletingBlockHash:   hash32.ReverseSlice(block.Hash),
+			CompletingBlockHash:   blockHash,
 			CompletingBlockHeight: block.Height,
 		}
 		err = resp.Send(&r)
@@ -1671,19 +1677,20 @@ func (s *DarksideStreamer) ClearIncomingTransactions(ctx context.Context, e *wal
 
 // AddAddressUtxo adds a UTXO which will be returned by GetAddressUtxos() (above)
 func (s *DarksideStreamer) AddAddressUtxo(ctx context.Context, arg *walletrpc.GetAddressUtxosReply) (*walletrpc.Empty, error) {
-	if len(arg.Txid) != 32 {
+	txid, err := hash32.FromSlice(arg.Txid)
+	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument,
 			"AddAddressUtxo: transaction ID has invalid length: %d", len(arg.Txid))
 	}
 	utxosReply := common.ZcashdRpcReplyGetaddressutxos{
 		Address:     arg.Address,
-		Txid:        hash32.Encode(hash32.Reverse(hash32.FromSlice(arg.Txid))),
+		Txid:        hash32.Encode(hash32.Reverse(txid)),
 		OutputIndex: int64(arg.Index),
 		Script:      hex.EncodeToString(arg.Script),
 		Satoshis:    uint64(arg.ValueZat),
 		Height:      int(arg.Height),
 	}
-	err := common.DarksideAddAddressUtxo(utxosReply)
+	err = common.DarksideAddAddressUtxo(utxosReply)
 	if err != nil {
 		return nil, status.Errorf(codes.Unknown,
 			"AddAddressUtxo: DarksideAddAddressUtxo failed, error: %s", err.Error())
