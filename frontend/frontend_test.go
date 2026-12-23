@@ -2265,3 +2265,36 @@ func TestTipHashIsTheSameInEveryRPC(t *testing.T) {
 		}
 	}
 }
+
+type testmempoolstream struct {
+	walletrpc.CompactTxStreamer_GetMempoolStreamServer
+	ctx context.Context
+}
+
+func (s testmempoolstream) Context() context.Context           { return s.ctx }
+func (testmempoolstream) Send(*walletrpc.RawTransaction) error { return nil }
+
+// A backend error reaches the client as Internal, not Unknown. A context error
+// is passed through, for gRPC to give it its own code.
+func TestGetMempoolStreamErrorCodes(t *testing.T) {
+	testT = t
+	defer resetGlobals()
+	lwd, _ := testsetup()
+	saved := common.Time
+	defer func() { common.Time = saved }()
+	common.Time.Now, common.Time.After = time.Now, time.After
+	get := func(backendErr error) error {
+		common.RawRequest = func(context.Context, string, []json.RawMessage) (json.RawMessage, error) {
+			return nil, backendErr
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return lwd.GetMempoolStream(&walletrpc.Empty{}, testmempoolstream{ctx: ctx})
+	}
+	if err := get(errors.New("backend unreachable")); status.Code(err) != codes.Internal {
+		t.Errorf("backend error: got %v, want Internal", err)
+	}
+	if err := get(fmt.Errorf("refresh: %w", context.DeadlineExceeded)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("context error: got %v", err)
+	}
+}

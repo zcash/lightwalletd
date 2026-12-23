@@ -1016,6 +1016,11 @@ func (s *lwdStreamer) GetMempoolStream(_empty *walletrpc.Empty, resp walletrpc.C
 	err := common.GetMempool(resp.Context(), func(tx *walletrpc.RawTransaction) error {
 		return resp.Send(tx)
 	})
+	// Backend errors would otherwise reach the client as Unknown.
+	if _, ok := status.FromError(err); !ok && !errors.Is(err, context.Canceled) &&
+		!errors.Is(err, context.DeadlineExceeded) {
+		err = status.Errorf(codes.Internal, "GetMempoolStream: %s", err)
+	}
 	return err
 }
 
