@@ -352,7 +352,7 @@ func TestDarksideSetTxID(t *testing.T) {
 		want hash32.T
 	}{
 		{"v5", v5Raw, sha256d(v5Raw)},
-		{"v7", v7[0], hash32.FromSlice(v7[1])},
+		{"v7", v7[0], hash32.T(v7[1])},
 	} {
 		tx := parse(tt.name, tt.raw)
 		if err := darksideSetTxID(tx); err != nil {

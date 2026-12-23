@@ -168,7 +168,7 @@ func v7OrchardEffects(actions int, flags byte) []byte {
 }
 
 func fillHash32(b byte) hash32.T {
-	return hash32.FromSlice(bytes.Repeat([]byte{b}, 32))
+	return hash32.T(bytes.Repeat([]byte{b}, 32))
 }
 
 func parseV7Tx(t testing.TB, raw []byte) *Transaction {

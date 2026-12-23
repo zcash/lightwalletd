@@ -77,7 +77,7 @@ func genHash32(rng *rand.Rand) hash32.T {
 	for i := range b {
 		b[i] = byte(rng.Intn(256))
 	}
-	return hash32.FromSlice(b[:])
+	return b
 }
 
 func genGeneratedV7Case(rng *rand.Rand, forceTransparent bool) generatedV7Case {

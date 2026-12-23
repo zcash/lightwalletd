@@ -8,6 +8,7 @@ package common
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"hash/fnv"
 	"os"
 	"path/filepath"
@@ -152,7 +153,13 @@ func (c *BlockCache) setLatestHash() {
 			c.recoverFromCorruption()
 			return
 		}
-		c.latestHash = hash32.FromSlice(block.Hash)
+		latestHash, err := hash32.FromSlice(block.Hash)
+		if err != nil {
+			Log.Warning("bad block hash at height ", c.nextBlock-1, ": ", err)
+			c.recoverFromCorruption()
+			return
+		}
+		c.latestHash = latestHash
 	}
 }
 
@@ -364,6 +371,12 @@ func (c *BlockCache) Add(height int, block *walletrpc.CompactBlock) error {
 		return nil
 	}
 
+	// Check this before writing anything to the db files.
+	latestHash, err := hash32.FromSlice(block.Hash)
+	if err != nil {
+		return fmt.Errorf("bad block hash at height %d: %w", height, err)
+	}
+
 	// Add the new block and its length to the db files.
 	data, err := proto.Marshal(block)
 	if err != nil {
@@ -391,7 +404,7 @@ func (c *BlockCache) Add(height int, block *walletrpc.CompactBlock) error {
 	offset := c.starts[len(c.starts)-1]
 	c.starts = append(c.starts, offset+int64(len(data)+8))
 
-	c.latestHash = hash32.FromSlice(block.Hash)
+	c.latestHash = latestHash
 	c.nextBlock++
 	// Invariant: m[firstBlock..nextBlock) are valid.
 	return nil

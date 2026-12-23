@@ -217,7 +217,10 @@ func TestGetAddressUtxosPQCoin(t *testing.T) {
 	}
 	pq := reply.AddressUtxos[1]
 	txidBigEndian, _ := hex.DecodeString(txid)
-	txidBytes := hash32.ReverseSlice(txidBigEndian)
+	txidBytes, err := hash32.ReverseSlice(txidBigEndian)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if pq.Address != pqAddrRegtest || pq.Index != 3 || len(pq.Script) != 0 ||
 		pq.ValueZat != 5000 || pq.Height != 8 || !reflect.DeepEqual(pq.Txid, txidBytes) {
 		t.Fatalf("unexpected PQ utxo: %+v", pq)

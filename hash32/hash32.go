@@ -7,6 +7,7 @@ package hash32
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
 )
 
 // This type is for any kind of 32-byte hash, such as block ID,
@@ -18,10 +19,13 @@ type T [32]byte
 // so we use that to represent an unset or undefined hash value.
 var Nil = [32]byte{}
 
-// FromSlice converts a slice to a hash32. If the slice is too long, the
-// return is only the first 32 bytes; if it is too short, this panics.
-func FromSlice(arg []byte) T {
-	return T(arg)
+// FromSlice converts a slice to a hash32. It returns an error if the slice
+// is not exactly 32 bytes long.
+func FromSlice(arg []byte) (T, error) {
+	if len(arg) != len(T{}) {
+		return Nil, fmt.Errorf("hash length is %d bytes, expected %d", len(arg), len(T{}))
+	}
+	return T(arg), nil
 }
 
 // ToSlice converts a hash32 to a byte slice.
@@ -39,8 +43,14 @@ func Reverse(arg T) T {
 	return r
 }
 
-func ReverseSlice(arg []byte) []byte {
-	return ToSlice(Reverse(T(arg)))
+// ReverseSlice is like Reverse, but takes and returns a slice. It returns an
+// error if the slice is not exactly 32 bytes long.
+func ReverseSlice(arg []byte) ([]byte, error) {
+	hash, err := FromSlice(arg)
+	if err != nil {
+		return nil, err
+	}
+	return ToSlice(Reverse(hash)), nil
 }
 
 func Decode(s string) (T, error) {

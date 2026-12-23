@@ -605,20 +605,24 @@ func BlockIngestor(c *BlockCache, rep int) {
 			continue
 		}
 		var block *walletrpc.CompactBlock
+		var prevHash hash32.T
 		block, err = getBlockFromRPC(context.Background(), height)
+		if err == nil && block != nil {
+			prevHash, err = hash32.FromSlice(block.PrevHash)
+		}
 		if err != nil {
 			Log.Info("getblock ", height, " failed, will retry: ", err)
 			Time.Sleep(8 * time.Second)
 			continue
 		}
-		if block != nil && c.HashMatch(hash32.FromSlice(block.PrevHash)) {
+		if block != nil && c.HashMatch(prevHash) {
 			if err = c.Add(height, block); err != nil {
 				Log.Fatal("Cache add failed:", err)
 			}
 			// Don't log these too often.
 			if DarksideEnabled || Time.Now().Sub(lastLog).Seconds() >= 4 {
 				lastLog = Time.Now()
-				Log.Info("Adding block to cache ", height, " ", displayHash(hash32.FromSlice(block.Hash)))
+				Log.Info("Adding block to cache ", height, " ", displayHash(c.GetLatestHash()))
 			}
 			continue
 		}

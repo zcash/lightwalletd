@@ -94,13 +94,13 @@ func TestCache(t *testing.T) {
 	if cache.latestHash == hash32.Nil {
 		t.Fatal("latestHash not initialized after restart")
 	}
-	if cache.latestHash != hash32.FromSlice(compacts[5].Hash) {
+	if cache.latestHash != hash32.T(compacts[5].Hash) {
 		t.Fatal("unexpected latestHash after restart")
 	}
-	if cache.HashMatch(hash32.FromSlice(compacts[4].Hash)) {
+	if cache.HashMatch(hash32.T(compacts[4].Hash)) {
 		t.Fatal("HashMatch should reject a non-connecting block after restart")
 	}
-	if !cache.HashMatch(hash32.FromSlice(compacts[5].Hash)) {
+	if !cache.HashMatch(hash32.T(compacts[5].Hash)) {
 		t.Fatal("HashMatch should accept a block connecting to the cache tip")
 	}
 	reorgCache(t)

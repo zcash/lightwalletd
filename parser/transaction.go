@@ -64,7 +64,11 @@ func (tx *txIn) ParseFromSlice(data []byte) ([]byte, error) {
 	if !s.ReadBytes(&b32, 32) {
 		return nil, errors.New("could not read HashPrevBlock")
 	}
-	tx.PrevTxHash = hash32.FromSlice(b32)
+	prevTxHash, err := hash32.FromSlice(b32)
+	if err != nil {
+		return nil, fmt.Errorf("could not convert PrevTxHash: %w", err)
+	}
+	tx.PrevTxHash = prevTxHash
 
 	if !s.ReadUint32(&tx.PrevTxOutIndex) {
 		return nil, errors.New("could not read PrevTxOutIndex")
