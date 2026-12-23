@@ -155,7 +155,7 @@ func (c *BlockCache) setLatestHash() {
 		}
 		latestHash, err := hash32.FromSlice(block.Hash)
 		if err != nil {
-			Log.Warning("bad block hash at height: ", c.nextBlock-1, ": ", err)
+			Log.Warning("bad block hash at height ", c.nextBlock-1, ": ", err)
 			c.recoverFromCorruption()
 			return
 		}
