@@ -76,13 +76,8 @@ func (c *BlockCache) HashMatch(prevhash hash32.T) bool {
 // Reset the database files to the empty state.
 // Caller should hold c.mutex.Lock().
 func (c *BlockCache) clearDbFiles() {
-	if err := c.lengthsFile.Truncate(0); err != nil {
-		Log.Fatal("truncate lengths file failed: ", err)
-	}
-	if err := c.blocksFile.Truncate(0); err != nil {
-		Log.Fatal("truncate blocks file failed: ", err)
-	}
-	c.Sync()
+	truncateAndSync(c.lengthsFile, 0)
+	truncateAndSync(c.blocksFile, 0)
 	c.starts = c.starts[:1]
 	c.nextBlock = 0
 	c.latestHash = hash32.Nil
@@ -198,53 +193,47 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 	versionPath := DbVersionFileName(dbPath, chainName)
 	verBytes, verErr := os.ReadFile(versionPath)
 	versionMatches := verErr == nil && strings.TrimSpace(string(verBytes)) == cacheFormatVersion
+
+	// Only complete four-byte entries can index a block.
+	nBlocks := len(lengths) / 4
+
 	// A cache with no version file was written by a build before format 2.
 	// Those builds stored the same bytes for every block below the first
 	// height that can carry PQ data, so keep that prefix and rewind to it
 	// instead of re-downloading the whole chain.
-	rewindTo := -1
 	if len(lengths) > 0 && !versionMatches {
 		if h, ok := legacyCacheValidBelow[chainName]; ok && os.IsNotExist(verErr) && h > startHeight {
-			rewindTo = h
+			nBlocks = min(nBlocks, h-startHeight)
 			Log.Warning("block cache has no format version, keeping blocks below ", h)
 		} else {
 			Log.Warning("block cache format version mismatch, recreating the cache")
-			c.clearDbFiles()
-			c.nextBlock = startHeight
-			lengths = nil
+			nBlocks = 0
 		}
 	}
-	// 4 bytes per lengths[] value (block length)
-	discarded := false
 	if syncFromHeight >= 0 {
-		if syncFromHeight < startHeight {
-			syncFromHeight = startHeight
-		}
-		if (syncFromHeight-startHeight)*4 < len(lengths) {
-			// discard the entries at and beyond (newer than) the specified height
-			lengths = lengths[:(syncFromHeight-startHeight)*4]
-			discarded = true
-		}
+		nBlocks = min(nBlocks, max(syncFromHeight-startHeight, 0))
 	}
 
-	// The last entry in starts[] is where to write the next block.
-	var offset int64
-	nBlocks := len(lengths) / 4
+	blocksInfo, err := c.blocksFile.Stat()
+	if err != nil {
+		Log.Fatal("stat ", c.blocksName, " failed: ", err)
+	}
+
 	Log.Info("Reading ", nBlocks, " blocks from the cache ...")
 	for i := 0; i < nBlocks; i++ {
-		if len(lengths[:4]) < 4 {
-			Log.Warning("lengths file has a partial entry")
-			c.recoverFromCorruption()
-			break
-		}
 		length := binary.LittleEndian.Uint32(lengths[i*4 : (i+1)*4])
 		if length < 74 || length > 4*1000*1000 {
 			Log.Warning("lengths file has impossible value ", length)
 			c.recoverFromCorruption()
 			break
 		}
-		offset += int64(length) + 8
-		c.starts = append(c.starts, offset)
+		// The length may have reached disk before all of the block did.
+		end := c.starts[i] + 8 + int64(length)
+		if end > blocksInfo.Size() {
+			Log.Warning("blocks file is short at height ", c.nextBlock, ", keeping ", i, " complete blocks")
+			break
+		}
+		c.starts = append(c.starts, end)
 
 		// After the changes that store transparent transaction data, the cache
 		// starts at block height zero, not the Sapling activation height.
@@ -262,20 +251,16 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 		}
 		c.nextBlock++
 	}
-	// Remove the discarded blocks from disk, or new blocks are appended after them.
-	if discarded && c.nextBlock-c.firstBlock == nBlocks {
-		if err := c.lengthsFile.Truncate(int64(4 * nBlocks)); err != nil {
-			Log.Fatal("truncate lengths file failed: ", err)
-		}
-		if err := c.blocksFile.Truncate(c.starts[nBlocks]); err != nil {
-			Log.Fatal("truncate blocks file failed: ", err)
-		}
-		c.Sync()
+	// Add appends to both files. Persist the shorter index first so that
+	// an interrupted recovery leaves only an unindexed tail in blocks.
+	kept := len(c.starts) - 1
+	if len(lengths) != 4*kept {
+		truncateAndSync(c.lengthsFile, int64(4*kept))
 	}
-	if rewindTo >= 0 && c.nextBlock > rewindTo {
-		Log.Warning("rewinding the block cache from ", c.nextBlock, " to ", rewindTo)
-		c.Reorg(rewindTo)
+	if blocksInfo.Size() != c.starts[kept] {
+		truncateAndSync(c.blocksFile, c.starts[kept])
 	}
+
 	// Stamp the version only once the cache holds nothing in an older
 	// projection, so a crash before this point retries the upgrade.
 	if !versionMatches {
@@ -292,6 +277,15 @@ func NewBlockCache(dbPath string, chainName string, startHeight int, syncFromHei
 	// undetected, permanently leaving orphan blocks in the cache.
 	c.setLatestHash()
 	return c
+}
+
+func truncateAndSync(file *os.File, size int64) {
+	if err := file.Truncate(size); err != nil {
+		Log.Fatal("truncate ", file.Name(), " failed: ", err)
+	}
+	if err := file.Sync(); err != nil {
+		Log.Fatal("sync ", file.Name(), " failed: ", err)
+	}
 }
 
 func DbFileNames(dbPath string, chainName string) (string, string) {
