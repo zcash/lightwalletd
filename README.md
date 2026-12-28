@@ -2,12 +2,14 @@
 [![pipeline status](https://gitlab.com/zcash/lightwalletd/badges/master/pipeline.svg)](https://gitlab.com/zcash/lightwalletd/commits/master)
 [![codecov](https://codecov.io/gh/zcash/lightwalletd/branch/master/graph/badge.svg)](https://codecov.io/gh/zcash/lightwalletd)
 
-# Security Disclaimer
+# Disclaimer
 
-lightwalletd is under active development, some features are more stable than
-others. The code has not been subjected to a thorough review by an external
+lightwalletd is under active development but we are [proposing to deprecate it for NU9](https://forum.zcashcommunity.com/t/proposal-lightwalletd-end-of-support-on-nu9/60576).
+Developers considering it for their projects should take that into consideration.
+Some features are more stable than others.
+The code has not been subjected to a thorough review by an external
 auditor, and recent code changes have not yet received security review from
-Electric Coin Company's security team.
+ZODL's security team.
 
 Developers should familiarize themselves with the [wallet app threat
 model](https://zcash.readthedocs.io/en/latest/rtd_pages/wallet_threat_model.html),
