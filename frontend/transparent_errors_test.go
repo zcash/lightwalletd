@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/btcjson"
 	"github.com/zcash/lightwalletd/common"
 	"github.com/zcash/lightwalletd/walletrpc"
 	"google.golang.org/grpc"
@@ -106,8 +107,10 @@ func TestTransparentRPCBackendErrors(t *testing.T) {
 	}{
 		{"connection_failure", errors.New("backend connection refused"), codes.Unknown, 0},
 		{"backend_failure", errors.New("-32603: Internal error"), codes.Unknown, 0},
-		{"invalid_address", errors.New("Invalid address"), codes.InvalidArgument, 0},
-		{"not_found", errors.New("No information available"), codes.NotFound, 0},
+		{"invalid_address", btcjson.NewRPCError(btcjson.ErrRPCInvalidAddressOrKey, "invalid address"), codes.InvalidArgument, 0},
+		{"invalid_params", btcjson.NewRPCError(btcjson.ErrRPCInvalidParams.Code, "invalid parameters"), codes.InvalidArgument, 0},
+		{"misc_error", btcjson.NewRPCError(btcjson.ErrRPCMisc, "state error"), codes.Unknown, 0},
+		{"deadline", context.DeadlineExceeded, codes.DeadlineExceeded, 0},
 		{"empty_success", nil, codes.OK, 0},
 		{"nonempty_success", nil, codes.OK, 1234},
 	}
@@ -146,5 +149,45 @@ func TestTransparentRPCBackendErrors(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestGetTaddressTransactionsBackendErrors(t *testing.T) {
+	defer resetGlobals()
+	cases := []struct {
+		name       string
+		backendErr error
+		wantCode   codes.Code
+	}{
+		{"connection_failure", errors.New("backend connection refused"), codes.Unknown},
+		{"invalid_address", btcjson.NewRPCError(btcjson.ErrRPCInvalidAddressOrKey, "invalid address"), codes.InvalidArgument},
+		{"invalid_range", btcjson.NewRPCError(btcjson.ErrRPCInvalidParams.Code, "start must be <= end"), codes.InvalidArgument},
+		{"invalid_parameter", btcjson.NewRPCError(btcjson.ErrRPCInvalidParameter, "invalid parameter"), codes.InvalidArgument},
+		{"deadline", context.DeadlineExceeded, codes.DeadlineExceeded},
+	}
+	filter := &walletrpc.TransparentAddressBlockFilter{
+		Address: "t" + strings.Repeat("1", 34),
+		Range: &walletrpc.BlockRange{
+			Start: &walletrpc.BlockID{Height: 20},
+			End:   &walletrpc.BlockID{Height: 30},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			common.RawRequest = func(_ context.Context, method string, _ []json.RawMessage) (json.RawMessage, error) {
+				if method != "getaddresstxids" {
+					t.Fatalf("unexpected backend method %q", method)
+				}
+				return nil, tc.backendErr
+			}
+			lwd, err := NewLwdStreamer(nil, "main", false, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = lwd.GetTaddressTransactions(filter, &testgettx{})
+			if status.Code(err) != tc.wantCode {
+				t.Fatalf("status = %s (%v), want %s", status.Code(err), err, tc.wantCode)
+			}
+		})
 	}
 }
