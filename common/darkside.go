@@ -83,6 +83,10 @@ var state darksideState
 // should be protected.
 var mutex sync.Mutex
 
+// ingestorMutex protects starting and stopping the ingestor; lock it before
+// `mutex`. Don't hold `mutex` in stopIngestor(), the ingestor may need it.
+var ingestorMutex sync.Mutex
+
 type activeBlock struct {
 	bytes            []byte
 	saplingTreeSize  uint32
@@ -174,9 +178,11 @@ func DarksideInit(c *BlockCache, timeout int) {
 // that are returned by GetLightdInfo().
 func DarksideReset(sa int, bi, cn string, sst, sot, sit uint32) error {
 	Log.Info("DarksideReset(saplingActivation=", sa, ")")
+	ingestorMutex.Lock()
+	defer ingestorMutex.Unlock()
+	stopIngestor()
 	mutex.Lock()
 	defer mutex.Unlock()
-	stopIngestor()
 	state = darksideState{
 		resetted:               true,
 		startHeight:            sa,
@@ -296,6 +302,8 @@ func setPrevhash() {
 // If this returns an error, the state could be weird; perhaps it may
 // be better to simply crash.
 func DarksideApplyStaged(height int) error {
+	ingestorMutex.Lock()
+	defer ingestorMutex.Unlock()
 	mutex.Lock()
 	defer mutex.Unlock()
 	if !state.resetted {
@@ -376,12 +384,7 @@ func DarksideApplyStaged(height int) error {
 		" to ", state.startHeight+len(state.activeBlocks)-1,
 		", latest presented height ", state.latestHeight)
 
-	// The block ingestor can only run if there are blocks
-	if len(state.activeBlocks) > 0 {
-		startIngestor(state.cache)
-	} else {
-		stopIngestor()
-	}
+	startIngestor(state.cache)
 	return nil
 }
 

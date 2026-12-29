@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/zcash/lightwalletd/hash32"
 	"github.com/zcash/lightwalletd/parser"
@@ -97,6 +99,53 @@ func TestSetPrevhashChainConsistency(t *testing.T) {
 	}
 	if _, err := darksideRawRequest("getblockhash", []json.RawMessage{json.RawMessage("105")}); err == nil {
 		t.Fatal("getblockhash accepted a height above the tip")
+	}
+}
+
+// The ingestor needs `mutex` to finish its request, so DarksideReset must not
+// hold it while waiting for the ingestor to stop.
+func TestDarksideResetStopsBusyIngestor(t *testing.T) {
+	defer resetGlobals()
+	cache := NewBlockCache(t.TempDir(), unitTestChain, 100, 0)
+	defer cache.Close()
+	mutex.Lock()
+	state.cache = cache
+	mutex.Unlock()
+
+	Time.Now = time.Now
+	Time.Sleep = func(time.Duration) { time.Sleep(time.Millisecond) }
+	var once sync.Once
+	entered, release := make(chan struct{}), make(chan struct{})
+	RawRequest = func(_ context.Context, method string, params []json.RawMessage) (json.RawMessage, error) {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+		return darksideRawRequest(method, params)
+	}
+
+	if err := DarksideReset(100, "cafe", "test", 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := DarksideStageBlocksCreate(100, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := DarksideApplyStaged(100); err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+
+	done := make(chan error, 1)
+	go func() { done <- DarksideReset(100, "cafe", "test", 0, 0, 0) }()
+	time.Sleep(100 * time.Millisecond) // let it start waiting for the ingestor
+	close(release)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("DarksideReset and the ingestor are waiting for each other")
 	}
 }
 
